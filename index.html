@@ -860,9 +860,9 @@ const liqIcono = c => SOY_EXT ? '' : c.liquidada_mes ? `<i class="fas fa-sack-do
   : c.estado === 'FORMALIZADO' ? '<i class="fas fa-sack-dollar" style="color:#cbd5e1" title="Formalizada, sin liquidar"></i>' : '';
 const refNum = c => Number(String(c.referencia || '').replace(/\D/g, '')) || 0;
 const COLS_C = [
-  ['', null], ['Liq.', c => (c.liquidada_mes ? 2 : c.estado === 'FORMALIZADO' ? 1 : 0)], ['Contrato', c => prodTxt(c)], ['CUPS', c => c.cups_luz || c.cups_gas || ''],
+  ['', null], ['Contrato', c => prodTxt(c)], ['CUPS', c => c.cups_luz || c.cups_gas || ''],
   ['Estado', c => (EST[c.estado] || [])[1] || c.estado || ''], ['Cliente', c => (c.cliente || '').toLowerCase()], ['Compañía', c => c.compania || ''],
-  ['Fecha venta', c => c.created_at || ''], ['Actualización', c => c.updated_at || ''], ['DNI cliente', c => c.dni || ''], ['Comercial', c => nomVend(c).toLowerCase()]];
+  ['Fecha venta', c => c.created_at || ''], ['Actualización', c => c.updated_at || ''], ['DNI cliente', c => c.dni || ''], ['Comercial', c => nomVend(c).toLowerCase()], ['Liq.', c => (c.liquidada_mes ? 2 : c.estado === 'FORMALIZADO' ? 1 : 0)]];
 let ORDEN = { i: 0, dir: 1 };
 function ordenarPor(i) { if (!COLS_C[i][1]) return; ORDEN = ORDEN.i === i ? { i, dir: -ORDEN.dir } : { i, dir: 1 }; render(); }
 function pintarCabecera() {
@@ -882,14 +882,13 @@ function render() {
     return `
     <tr class="fila-c" onclick="if(!event.target.closest('button,a,input,select,label'))detalle(${c.id})">
       <td><button class="xb" id="xb-${c.id}" onclick="detalle(${c.id})" aria-label="Ver detalle"><i class="fas fa-plus"></i></button></td>
-      <td class="text-center">${liqIcono(c)}</td>
       <td><span class="prod-t">${p ? `<i class="fas ${p[3]} me-1" style="color:${p[2]}"></i>${esc(p[0].toUpperCase())}` : '—'}</span></td>
       <td class="cups-t" title="${esc([c.cups_luz && 'Luz: ' + c.cups_luz, c.cups_gas && 'Gas: ' + c.cups_gas].filter(Boolean).join(' · '))}">${esc(c.cups_luz || c.cups_gas || '—')}${c.tarifa_solar ? ' <i class="fas fa-sun" style="color:#d97706" title="Tarifa solar"></i>' : ''}</td>
       <td id="eb-${c.id}">${badge(c.estado)}</td>
       <td class="cli-t">${esc(c.cliente)}</td>
       <td><span class="chip">${esc(c.compania || '—')}</span></td>
       <td>${fFecha(c.created_at)}</td><td>${fFecha(c.updated_at)}</td>
-      <td>${esc(c.dni || '—')}</td><td>${vendHtml(c)}</td>
+      <td>${esc(c.dni || '—')}</td><td>${vendHtml(c)}</td><td class="text-center">${liqIcono(c)}</td>
     </tr>
     <tr id="d-${c.id}" style="display:none;background:var(--fila-det,#f8fafc)"><td colspan="${COLS_C.length}"></td></tr>`; }).join('');
 }
