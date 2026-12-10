@@ -1,4 +1,15 @@
 <!doctype html>
+<!--
+  AVISO PARA QUIEN EDITE ESTE ARCHIVO (persona o IA) - Grupo Azul, 10/12/2026
+  1. Parte SIEMPRE del index.html actual de GitHub (rama main), nunca de una copia guardada en el ordenador.
+  2. No quites el estado 'PENDIENTE' de la lista ESTADOS ni de PASAR_A: lo usa la sincronizacion automatica
+     con DC (Supabase, funcion sync-externos). Si falta, Vercel no publica (vercel.json, ignoreCommand).
+  3. No cambies sin hablarlo con Jose, en Supabase: la funcion sync_aplicar, la tabla sync_log, las columnas
+     ext_fuente / ext_ref / ext_estado / ext_sync de contratos, el cron 'sync-externos', la Edge Function
+     sync-externos ni los triggers que escriben contrato_historial.
+  4. Las ventas de ENDESA las actualiza Cristian a mano. La sincronizacion solo toca NATURGY, REPSOL y
+     ALDEAS INFANTILES (estado y fechas), dos veces al dia de lunes a viernes.
+-->
 <html lang="es">
 <head>
 <meta charset="utf-8">
