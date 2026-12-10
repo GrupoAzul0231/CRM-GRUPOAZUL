@@ -450,6 +450,7 @@ let usuarioActual = null;
 const ESTADOS = [
   ['PENDIENTE DE SUBIR DOCUMENTACION','P. subir documentación','#6b7280','#fff'],
   ['PENDIENTE DE FIRMA','P. firma','#38bdf8','#0b132b'],
+  ['PENDIENTE','Pendiente','#a78bfa','#1e1b4b'],
   ['TRAMITADO','Tramitado','#1d4ed8','#fff'],
   ['FORMALIZADO','Formalizado','#86efac','#14532d'],
   ['INCIDENCIA','Incidencia','#facc15','#422006'],
@@ -1865,7 +1866,7 @@ async function listarChat(id) {
 /* Comentarios: director y colaborador abren incidencia; comercial y supervisor dejan la venta "Con comentarios" */
 const estadoFinal = e => ['FORMALIZADO', 'BAJA', 'BAJA NO DESCOMISIONABLE', 'CANCELADO', 'KO VALOR CREDITICIO'].includes(e);
 const marcaIncidencia = c => !!c && !estadoFinal(c.estado) && ['director', 'colaborador'].includes(perfil && perfil.rol) && can('contratos.estado');
-const PASAR_A = ['PENDIENTE DE SUBIR DOCUMENTACION', 'PENDIENTE DE FIRMA', 'TRAMITADO', 'INCIDENCIA', 'CON COMENTARIOS', 'CANCELADO', 'KO VALOR CREDITICIO'];
+const PASAR_A = ['PENDIENTE DE SUBIR DOCUMENTACION', 'PENDIENTE DE FIRMA', 'PENDIENTE', 'TRAMITADO', 'INCIDENCIA', 'CON COMENTARIOS', 'CANCELADO', 'KO VALOR CREDITICIO'];
 function opcionesPasarA(c) {
   const nom = k => (EST[k] ? EST[k][1] : k);
   return '<option value="" selected disabled>Elija el estado…</option>'
