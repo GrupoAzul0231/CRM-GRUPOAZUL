@@ -1,4 +1,5 @@
 {
+  "ignoreCommand": "if grep -q \"\\['PENDIENTE',\" index.html; then exit 1; else echo 'DESPLIEGUE PARADO: este index.html no trae el estado PENDIENTE (es una copia antigua). Descarga el index.html actual de GitHub, aplica ahi tus cambios y vuelve a subirlo.'; exit 0; fi",
   "headers": [
     {
       "source": "/(.*)",
