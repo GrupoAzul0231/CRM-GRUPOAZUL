@@ -1653,8 +1653,9 @@ async function autorrellenar() {
   msg.className = 'form-text text-success'; msg.textContent = '✓ Cliente ya registrado: datos rellenados desde ' + c.referencia + '. Revíselos.';
 }
 /* Aviso al escribir un CUPS que ya está en otra venta activa */
-const msgBloqueo = r => 'Este CUPS (' + r.cups + ') ya está cargado en una venta activa (' + r.referencia + ', ' + r.estado + '). No se puede volver a cargar.'
-  + (SOY_EXT ? '' : '\n\nSi el cliente es suyo y quiere cambiarse de compañía, pida cartera desde esa venta cuando cumpla la retrocomisión.');
+// A quien carga la venta solo se le dice que no se puede tramitar; el detalle (venta y estado) lo ve solo el director
+const msgBloqueo = r => r.referencia ? 'Este CUPS (' + r.cups + ') ya está cargado en una venta activa (' + r.referencia + ', ' + r.estado + '). No se puede volver a cargar.'
+  : 'Este CUPS no se puede tramitar.';
 const limpiaErr = m => String(m || '').replace(/^(CUPS|TEL)_BLOQUEADO:\s*/, '');
 async function revCups(tipo) {
   const el = document.getElementById('n-cups-' + tipo), msg = document.getElementById('cups-' + tipo + '-msg'); if (!el || !msg) return;
@@ -1662,7 +1663,7 @@ async function revCups(tipo) {
   const v = el.value.trim(); if (v.length < 20) return;
   const { data, error } = await db.rpc('revisar_cups', { p_luz: tipo === 'luz' ? v : null, p_gas: tipo === 'gas' ? v : null, p_excluir: EDIT, p_registrar: false, p_origen: EDIT ? 'editar' : 'crear' });
   if (error || !data || el.value.trim() !== v) return;
-  if (data.bloqueado) { msg.className = 'form-text text-danger fw-semibold'; msg.textContent = '⚠️ Este CUPS ya está en una venta activa (' + data.referencia + ', ' + data.estado + '). No se podrá guardar.'; }
+  if (data.bloqueado) { msg.className = 'form-text text-danger fw-semibold'; msg.textContent = data.referencia ? '⚠️ Este CUPS ya está en una venta activa (' + data.referencia + ', ' + data.estado + '). No se podrá guardar.' : '⚠️ Este CUPS no se puede tramitar.'; }
   else if (data.permiso) { msg.className = 'form-text text-success'; msg.textContent = '✓ Tiene una cartera aceptada para este CUPS (' + data.referencia + ').'; }
 }
 async function nuevoContrato(e) {
