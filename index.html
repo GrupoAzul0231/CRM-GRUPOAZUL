@@ -461,7 +461,7 @@ let usuarioActual = null;
 const ESTADOS = [
   ['PENDIENTE DE SUBIR DOCUMENTACION','P. subir documentación','#6b7280','#fff'],
   ['PENDIENTE DE FIRMA','P. firma','#38bdf8','#0b132b'],
-  ['PENDIENTE','Pendiente','#a78bfa','#1e1b4b'],
+  ['PENDIENTE','Pendiente','#d6b89a','#3f2a1d'],
   ['TRAMITADO','Tramitado','#1d4ed8','#fff'],
   ['FORMALIZADO','Formalizado','#86efac','#14532d'],
   ['INCIDENCIA','Incidencia','#facc15','#422006'],
@@ -471,7 +471,7 @@ const ESTADOS = [
   ['BAJA','Bajas','#581c87','#fff'],
   ['BAJA NO DESCOMISIONABLE','Bajas no descomisionables','#d8b4fe','#3b0764']
 ];
-const COMPANIAS = ['ENDESA', 'REPSOL', 'NATURGY', 'ALDEAS INFANTILES', 'ORANGE'];
+const COMPANIAS = ['ENDESA', 'REPSOL', 'NATURGY', 'ALDEAS INFANTILES', 'ACCION CONTRA EL HAMBRE', 'ORANGE'];
 /* Telefonía (campaña Orange) */
 const TELCO = ['ORANGE'];
 const esTelco = c => TELCO.includes(c);
@@ -494,7 +494,10 @@ function telEtiq(pack, lineas) { const inc = (telPack(pack) || [])[2]; let usada
 function telAdic(c) { const ls = lineasDe(c), et = telEtiq(c.tel_pack, ls); let il = 0, g60 = 0;
   ls.forEach((l, i) => { if (et[i] === 'adicional') { if (l.tipo === 'ILIMITADA') il++; else g60++; } }); return { il, g60 }; }
 const telNumLista = c => { const pr = lineasDe(c).find(l => l.principal); return (pr && pr.numero) || (c.tel_fijo_portar ? c.tel_fijo : '') || ''; };
-const ONG = 'ALDEAS INFANTILES'; // Para agregar más: ['ENDESA', 'IBERDROLA', ...]
+/* ONG (socios con donación): mismas reglas para todas; comisiones y liquidación se configuran por cada una */
+const ONGS = ['ALDEAS INFANTILES', 'ACCION CONTRA EL HAMBRE'];
+const esOng = c => ONGS.includes(c);
+const nomCamp = c => ({ 'ALDEAS INFANTILES': 'Aldeas Infantiles', 'ACCION CONTRA EL HAMBRE': 'Acción contra el Hambre' })[c] || c;
 const EST = Object.fromEntries(ESTADOS.map(e => [e[0], e]));
 const badge = k => { const e = EST[k]; return e ? `<span class="badge" style="background:${e[2]};color:${e[3]}">${esc(e[1])}</span>` : `<span class="badge bg-light text-dark border">${esc(k)}</span>`; };
 let perfil = null, contratos = [], filtro = '', corte = null, soloMes = false, ultima = [];
@@ -876,7 +879,23 @@ function consultaContratos() {
   let q = db.from('contratos').select(SEL_CONTRATOS);
   if (!TODO_HIST) { const d = desdeCarga();
     q = q.or(`created_at.gte.${d},updated_at.gte.${d},estado.not.in.("FORMALIZADO","BAJA","BAJA NO DESCOMISIONABLE","CANCELADO","KO VALOR CREDITICIO"),and(estado.eq.FORMALIZADO,liquidada_mes.is.null)`); }
-  return q.order('created_at', { ascending: false }).order('id', { ascending: false });
+  return q;
+}
+/* Se leen por bloques de 1000 avanzando por número de venta (id). Antes se avanzaba por posición y, si mientras
+   tanto entraba una venta nueva o la sincronización cambiaba otras, alguna venta salía repetida o se saltaba
+   y los números del resumen (por ejemplo el % de bajas) bailaban hasta pulsar F5. */
+async function todasContratos() {
+  const vistos = new Map(); let ult = null;
+  for (;;) {
+    let q = consultaContratos(); if (ult !== null) q = q.lt('id', ult);
+    const { data, error } = await q.order('id', { ascending: false }).limit(1000);
+    if (error) return { data: null, error };
+    (data || []).forEach(c => vistos.set(c.id, c));
+    if (!data || data.length < 1000) break;
+    ult = data[data.length - 1].id;
+  }
+  const out = [...vistos.values()].sort((a, z) => String(z.created_at).localeCompare(String(a.created_at)) || z.id - a.id);
+  return { data: out, error: null };
 }
 function verAntiguas(si) { TODO_HIST = !!si; cargar(); }
 // Al buscar, también se buscan las ventas antiguas que no están cargadas
@@ -896,11 +915,11 @@ function buscarAntiguas() {
 }
 async function traerContratos() {
   // RLS ya filtra: comercial = lo suyo, supervisor = su equipo, director = todo
-  let r = await conTiempo(todas(() => consultaContratos()), 30000);
+  let r = await conTiempo(todasContratos(), 30000);
   if (r.error && /jwt|token|expired|401|tardó/i.test(r.error.message || '')) {
     // Sesión caducada o conexión dormida (pasa al volver a una pestaña): se renueva y se reintenta una vez
     try { await conTiempo(db.auth.refreshSession(), 10000); } catch (_) {}
-    r = await conTiempo(todas(() => consultaContratos()), 30000);
+    r = await conTiempo(todasContratos(), 30000);
   }
   return r;
 }
@@ -1463,7 +1482,7 @@ function swTexto(el) {
   t.textContent = el.checked ? 'SI' : 'NO'; t.classList.toggle('on', el.checked);
 }
 function toggleSecciones() {
-  const comp = document.getElementById('n-comp').value, ong = comp === ONG, tel = esTelco(comp), v = document.getElementById('n-contrata').value;
+  const comp = document.getElementById('n-comp').value, ong = esOng(comp), tel = esTelco(comp), v = document.getElementById('n-contrata').value;
   [['sec-sum-tit', !tel], ['sec-contrata', !ong && !tel], ['sec-luz', !ong && !tel && v !== 'GAS'], ['sec-gas', !ong && !tel && v !== 'LUZ'], ['sec-ong', ong], ['sec-tel', tel]].forEach(([id, on]) => {
     const el = document.getElementById(id); el.style.display = on ? '' : 'none';
     el.querySelectorAll('input,select').forEach(i => { i.disabled = !on; });
@@ -1650,7 +1669,7 @@ async function nuevoContrato(e) {
   e.preventDefault();
   const g = id => { const el = document.getElementById(id); return el && !el.disabled ? el.value.trim() : null; };
   const sw = id => { const el = document.getElementById(id); return el && !el.disabled ? (el.checked ? 'SI' : 'NO') : null; };
-  const obs = EDIT ? null : g('n-obs'), comp = g('n-comp'), ong = comp === ONG;
+  const obs = EDIT ? null : g('n-obs'), comp = g('n-comp'), ong = esOng(comp);
   const don = ong ? parseFloat(g('n-don')) : null;
   if (ong && !(don > 0)) { alert('Escribe el monto de la donación.'); return; }
   const papel = document.getElementById('n-papel').checked;
@@ -2259,14 +2278,14 @@ function calcLiq(lista, cfg, comp, mes) {
   // La baja cuenta en el mes en que llegó al CRM (baja_en), no en el de la venta ni en el de la fecha escrita
   const bajas = del.filter(c => c.estado === 'BAJA' && enMes(c.baja_en || c.fecha_baja)).map(c => {
     let pct = null, desc = 0, nota = '', d = null;
-    if (comp === ONG) { pct = 100; desc = comi(c); }
+    if (esOng(comp)) { pct = 100; desc = comi(c); }
     else if (cfg.usarTramos) {
       if (!c.fecha_activacion) { nota = 'Sin fecha de activación'; avisos.push(c.referencia + ': baja sin fecha de activación, no se puede calcular el porcentaje y no se descuenta.'); }
       else { d = dif(c.fecha_activacion, c.fecha_baja || c.baja_en); const t = tramos.find(x => d <= x.dias); pct = t ? t.pct : 0; desc = comi(c) * pct / 100; if (!t) nota = 'Fuera de los tramos: no descuenta'; }
     } else if (tel) { desc = telVal(tb, c); } else { const u = q(c); desc = (u.luz ? b.luz : 0) + (u.gas ? b.gas : 0) + (u.sve ? b.sve : 0) + (u.svg ? b.svg : 0); }
     return { ...fila(c), activacion: c.fecha_activacion || '', baja: c.fecha_baja || c.baja_en, dias: d, pct, comision: r2(comi(c)), descuento: r2(desc), nota };
   });
-  if (bajas.length && comp !== ONG) {
+  if (bajas.length && !esOng(comp)) {
     if (cfg.usarTramos && !tramos.length) avisos.push('Activaste el porcentaje por días pero no escribiste ningún tramo: las bajas no descuentan nada.');
     if (!cfg.usarTramos && !(tel ? Object.values(tb).some(x => num(x)) : (b.luz || b.gas || b.sve || b.svg))) avisos.push('Hay bajas pero no escribiste el valor de la baja: no se descuenta nada.');
   }
@@ -2294,7 +2313,7 @@ async function cargarCfg(c) {
   if (!LIQ.cfg.tramos || !LIQ.cfg.tramos.length) LIQ.cfg.tramos = [{ dias: '', pct: '' }];
 }
 function pintarLiq(cs) {
-  const c = LIQ.cfg, mesHoy = new Date().toLocaleDateString('sv-SE').slice(0, 7), ong = LIQ.compania === ONG, tel = esTelco(LIQ.compania);
+  const c = LIQ.cfg, mesHoy = new Date().toLocaleDateString('sv-SE').slice(0, 7), ong = esOng(LIQ.compania), tel = esTelco(LIQ.compania);
   const inp = (id, l, v) => `<div class="col-md-3"><label class="lb">${l}</label><input id="${id}" type="number" step="0.01" min="0" class="form-control form-control-sm" value="${esc(v)}"></div>`;
   document.getElementById('liq-form').innerHTML = `
     <div class="col-md-4"><label class="lb">Campaña</label><select id="liq-comp" class="form-select form-select-sm" onchange="cambiarCampLiq()">${cs.map(x => `<option ${x === LIQ.compania ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
@@ -2305,7 +2324,7 @@ function pintarLiq(cs) {
     <div class="col-12" style="${ong || tel ? 'display:none' : ''}"><div class="row g-3">${inp('liq-pluz', 'Producto luz', c.pLuz)}${inp('liq-pgas', 'Producto gas', c.pGas)}${inp('liq-psve', 'Mantenimiento SVE', c.pSve)}${inp('liq-psvg', 'Mantenimiento SVG', c.pSvg)}</div></div>
     ${tel ? `<div class="col-12"><div class="row g-3">${PRODS(LIQ.compania).map(([k, n]) => inp('liq-tp-' + k, n, (c.tp || {})[k] ?? '')).join('')}</div></div>` : ''}
     <div class="col-12"><h6 class="fw-bold text-primary border-bottom pb-1 mb-0">Bajas</h6></div>
-    ${ong ? '<div class="col-12 small text-muted">En Aldeas Infantiles cada baja descuenta el 100% de lo que se cobró por ese contrato.</div>' : ''}
+    ${ong ? '<div class="col-12 small text-muted">En ' + esc(nomCamp(LIQ.compania)) + ' cada baja descuenta el 100% de lo que se cobró por ese contrato.</div>' : ''}
     <div class="col-12" style="${ong ? 'display:none' : ''}"><div class="row g-3">
       <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" id="liq-tr" ${c.usarTramos ? 'checked' : ''} onchange="alternarTramos()"><label class="form-check-label" for="liq-tr">Esta campaña descuenta un porcentaje según los días que el contrato duró activo</label></div></div>
       <div id="liq-simple" class="col-12"><div class="row g-3"><div class="col-12 small text-muted">Valor que se descuenta por cada baja. Solo cuenta por los productos que tenía el contrato.</div>
@@ -2327,7 +2346,7 @@ const leerTramos = () => [...document.querySelectorAll('#liq-tramos [data-tr]')]
 function addTramo() { LIQ.cfg.tramos = leerTramos(); LIQ.cfg.tramos.push({ dias: '', pct: '' }); pintarTramos(); }
 function quitarTramo(i) { LIQ.cfg.tramos = leerTramos(); LIQ.cfg.tramos.splice(i, 1); if (!LIQ.cfg.tramos.length) LIQ.cfg.tramos.push({ dias: '', pct: '' }); pintarTramos(); }
 function alternarTramos() {
-  const on = document.getElementById('liq-tr').checked && LIQ.compania !== ONG;
+  const on = document.getElementById('liq-tr').checked && !esOng(LIQ.compania);
   document.getElementById('liq-simple').style.display = on ? 'none' : '';
   document.getElementById('liq-tramos-box').style.display = on ? '' : 'none';
 }
@@ -2363,8 +2382,8 @@ function pintarRes(r, guardable) {
       <div class="d-flex gap-2">${guardable ? '<button class="btn btn-sm btn-success" onclick="guardarLiq()"><i class="fas fa-save me-1"></i>Guardar en el historial</button>' : ''}${can('liq.usar') ? '<button class="btn btn-sm btn-success" onclick="exportarLiq()"><i class="fas fa-file-excel me-1"></i>Exportar a Excel</button>' : ''}</div></div>
     ${r.avisos.length ? `<div class="alert alert-warning small">${r.avisos.map(a => '• ' + esc(a)).join('<br>')}</div>` : ''}
     <div class="row g-3 mb-3">
-      ${kpiHtml('Formalizadas', m.nFormal, (r.compania === ONG ? 'Socios ' + (m.fSocio || 0) : telR ? `Packs ${m.nFormal} · Adic. ${m.fAdic || 0} · Adic. ilim. ${m.fAdicIl || 0}` : `Luz ${m.fLuz} · Gas ${m.fGas} · SVE ${m.fSve} · SVG ${m.fSvg}`) + '<br>+ ' + fm(m.importeF), '#15803d')}
-      ${kpiHtml('Bajas (descomisionables)', m.nBajas, (r.compania === ONG ? 'Socios ' + (m.bSocio || 0) : telR ? `Packs ${m.nBajas} · Adic. ${m.bAdic || 0} · Adic. ilim. ${m.bAdicIl || 0}` : `Luz ${m.bLuz} · Gas ${m.bGas} · SVE ${m.bSve} · SVG ${m.bSvg}`) + '<br>− ' + fm(m.descB), '#581c87')}
+      ${kpiHtml('Formalizadas', m.nFormal, (esOng(r.compania) ? 'Socios ' + (m.fSocio || 0) : telR ? `Packs ${m.nFormal} · Adic. ${m.fAdic || 0} · Adic. ilim. ${m.fAdicIl || 0}` : `Luz ${m.fLuz} · Gas ${m.fGas} · SVE ${m.fSve} · SVG ${m.fSvg}`) + '<br>+ ' + fm(m.importeF), '#15803d')}
+      ${kpiHtml('Bajas (descomisionables)', m.nBajas, (esOng(r.compania) ? 'Socios ' + (m.bSocio || 0) : telR ? `Packs ${m.nBajas} · Adic. ${m.bAdic || 0} · Adic. ilim. ${m.bAdicIl || 0}` : `Luz ${m.bLuz} · Gas ${m.bGas} · SVE ${m.bSve} · SVG ${m.bSvg}`) + '<br>− ' + fm(m.descB), '#581c87')}
       ${kpiHtml('Baja no descomisionable', m.nBnd, 'no suma ni resta', '#a855f7')}
       ${kpiHtml('No facturables', m.nNF, nfE.length ? nfE.map(([k, n]) => esc(nombreEst(k)) + ': ' + n).join(' · ') : 'ninguna', '#d97706')}
       ${kpiHtml('TOTAL A LIQUIDAR', fm(m.total), 'formalizadas − bajas', '#0077b6')}
@@ -2502,7 +2521,7 @@ function ESTILOS_XLSX(mon) {
 }
 function reglasTexto(r) {
   const c = r.cfg || {}, mon = c.moneda || '€', v = x => (parseFloat(x) || 0).toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + mon;
-  if (r.compania === ONG) return 'Reglas: socio ' + v(c.pSocio) + ' por contrato · las bajas descuentan el 100%.';
+  if (esOng(r.compania)) return 'Reglas: socio ' + v(c.pSocio) + ' por contrato · las bajas descuentan el 100%.';
   if (esTelco(r.compania)) {
     const tr = (c.tramos || []).filter(t => t.dias !== '' && t.pct !== '');
     return 'Reglas: ' + PRODS(r.compania).filter(([k]) => parseFloat((c.tp || {})[k])).map(([k, n]) => n + ' ' + v((c.tp || {})[k])).join(' · ') + '.'
@@ -2565,7 +2584,7 @@ function exportarLiq() {
 }
 
 /* ===== Comisiones ===== */
-const PRODS = c => c === ONG ? [['socio', 'Socio (por contrato)']] : esTelco(c) ? [...TEL_PACKS.map(([k, n]) => [k, n]), ...TEL_EXTRAS] : [['luz', 'Producto luz'], ['gas', 'Producto gas'], ['sve', 'Mantenimiento SVE'], ['svg', 'Mantenimiento SVG']];
+const PRODS = c => esOng(c) ? [['socio', 'Socio (por contrato)']] : esTelco(c) ? [...TEL_PACKS.map(([k, n]) => [k, n]), ...TEL_EXTRAS] : [['luz', 'Producto luz'], ['gas', 'Producto gas'], ['sve', 'Mantenimiento SVE'], ['svg', 'Mantenimiento SVG']];
 const COLS = [['comercial', 'Comercial (venta propia)'], ['supervisor', 'Supervisor (venta propia)'], ['adicional', 'Adicional del supervisor (por venta de su comercial)']];
 let COM = { compania: null }, COMS = {};
 /* Moneda de las comisiones (una para todas las campañas, así nunca se suman monedas distintas) */
@@ -2771,9 +2790,9 @@ async function cargarTarifas() {
   const vers = data || [], v = (vers[0] && vers[0].valores) || {};
   const retroHtml = `<div class="row g-2 mb-3"><div class="col-md-4"><label class="lb">Retrocomisión (meses)</label><input id="com-retro" type="number" min="1" max="120" step="1" class="form-control form-control-sm" value="${esc(v.retro_meses ?? '')}" placeholder="Ej.: 4"></div>
     <div class="col-md-8 small text-muted d-flex align-items-end">Pasado este tiempo desde la activación, el equipo propio puede pedir cartera de la venta y se les avisa. Vacío: no se puede pedir cartera en esta campaña. No aplica a equipos externos.</div></div>`;
-  if (COM.compania === ONG) {
+  if (esOng(COM.compania)) {
     const tr = (v.socio_tramos && v.socio_tramos.length) ? v.socio_tramos : [{}];
-    document.getElementById('com-tabla').innerHTML = retroHtml + `<div class="small text-muted mb-2">En Aldeas Infantiles la comisión depende del monto de la donación. Cada fila es un tramo: a cada contrato se le aplica el tramo con la "Donación desde" más alta que no supere su monto. Las donaciones por debajo del primer tramo no generan comisión.</div>
+    document.getElementById('com-tabla').innerHTML = retroHtml + `<div class="small text-muted mb-2">En ${esc(nomCamp(COM.compania))} la comisión depende del monto de la donación. Cada fila es un tramo: a cada contrato se le aplica el tramo con la "Donación desde" más alta que no supere su monto. Las donaciones por debajo del primer tramo no generan comisión.</div>
       <div class="table-responsive"><table class="table table-sm align-middle mb-2"><thead class="table-light"><tr><th>Donación desde (€)</th>${COLS.map(([, l]) => `<th>${l}</th>`).join('')}<th></th></tr></thead>
       <tbody id="ct-body">${tr.map(filaTramoCom).join('')}</tbody></table></div>
       <button class="btn btn-sm btn-outline-primary" onclick="addTramoCom()"><i class="fas fa-plus me-1"></i>Añadir tramo</button>`;
@@ -2796,7 +2815,7 @@ async function guardarTarifas() {
     if (!Number.isInteger(n) || n < 1 || n > 120) { alert('La retrocomisión debe ser un número entero de meses, entre 1 y 120.'); return; }
     valores.retro_meses = n;
   }
-  if (COM.compania === ONG) {
+  if (esOng(COM.compania)) {
     const n = x => { const v = parseFloat(x); return isNaN(v) ? null : v; };
     const tramos = [...document.querySelectorAll('#ct-body [data-ct]')].map(r => {
       const t = { desde: n(r.querySelector('.ct-desde').value) };
