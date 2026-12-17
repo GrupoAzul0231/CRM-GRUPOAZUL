@@ -2121,10 +2121,15 @@ function analitica() {
   const puedeRank = ['director', 'supervisor'].includes(perfil.rol);
   let rank = [];
   if (puedeRank) {
-    const m = {}, nom = c => (c.owner && (c.owner.nombre || c.owner.email)) || '—';
-    nuevas.forEach(c => { const k = nom(c); (m[k] = m[k] || { v: 0, b: 0 }).v++; });
-    contratos.filter(esBaja).forEach(c => { const k = nom(c); (m[k] = m[k] || { v: 0, b: 0 }).b++; });
-    rank = Object.entries(m).sort((a, z) => z[1].v - a[1].v).slice(0, 10);
+    /* Todos los asesores activos (el supervisor: él y su equipo), aunque lleven 0 ventas; y quien tenga ventas o bajas en el período */
+    const m = {}, fila = (id, n) => (m[id] = m[id] || { n, v: 0, b: 0 });
+    PERF.filter(u => u.activo !== false && ['comercial', 'supervisor'].includes(u.rol)
+      && (perfil.rol === 'director' || u.id === perfil.id || u.manager_id === perfil.id))
+      .forEach(u => fila(u.id, u.nombre || u.email));
+    const nom = c => (c.owner && (c.owner.nombre || c.owner.email)) || '—';
+    nuevas.forEach(c => { fila(c.owner_id || nom(c), nom(c)).v++; });
+    contratos.filter(esBaja).forEach(c => { fila(c.owner_id || nom(c), nom(c)).b++; });
+    rank = Object.values(m).sort((a, z) => z.v - a.v || a.b - z.b || String(a.n).localeCompare(String(z.n), 'es')).map(x => [x.n, x]);
   }
   ANA = { dias, porDia, acum, horas, pico, maxH, porEstado, rank };
   const tabs = [['dia', 'Progreso del mes'], ['hora', 'Por hora'], ['est', 'Por estado']].concat(puedeRank ? [['rank', 'Ranking']] : []);
@@ -2156,7 +2161,7 @@ function verGrafico(k) {
   if (k === 'rank') {
     const mx = Math.max(1, ...ANA.rank.map(f => f[1].v));
     cont.style.height = 'auto';
-    cont.innerHTML = ANA.rank.length ? `<table class="table table-sm table-borderless align-middle mb-0 small"><thead><tr class="text-muted"><th>Vendedor</th><th style="width:45%">Ventas</th><th class="text-end">Bajas</th><th class="text-end">% baja</th></tr></thead><tbody>${ANA.rank.map(([n, x]) => `<tr><td>${esc(n)}</td><td><div class="d-flex align-items-center gap-2"><div style="height:6px;border-radius:3px;background:#7dd3fc;width:${x.v / mx * 100}%"></div><b>${x.v}</b></div></td><td class="text-end">${x.b}</td><td class="text-end">${x.v ? (x.b / x.v * 100).toFixed(1) + '%' : '—'}</td></tr>`).join('')}</tbody></table>` : '<div class="text-muted small py-3">Sin ventas en el período.</div>';
+    cont.innerHTML = ANA.rank.length ? `<div style="max-height:420px;overflow-y:auto"><table class="table table-sm table-borderless align-middle mb-0 small"><thead style="position:sticky;top:0;background:var(--bs-body-bg)"><tr class="text-muted"><th>#</th><th>Vendedor</th><th style="width:45%">Ventas</th><th class="text-end">Bajas</th><th class="text-end">% baja</th></tr></thead><tbody>${ANA.rank.map(([n, x], i) => `<tr${x.v ? '' : ' class="text-muted"'}><td>${i + 1}</td><td>${esc(n)}</td><td><div class="d-flex align-items-center gap-2"><div style="height:6px;border-radius:3px;background:#7dd3fc;width:${x.v / mx * 100}%"></div><b>${x.v}</b></div></td><td class="text-end">${x.b}</td><td class="text-end">${x.v ? (x.b / x.v * 100).toFixed(1) + '%' : '—'}</td></tr>`).join('')}</tbody></table></div><div class="text-muted small mt-1">${ANA.rank.length} asesores</div>` : '<div class="text-muted small py-3">Sin ventas en el período.</div>';
     return;
   }
   cont.style.height = '200px';
@@ -2243,7 +2248,10 @@ async function listarHist(id) {
   if (ids.length) { const { data: ps } = await db.from('profiles').select('id,nombre,email').in('id', ids); (ps || []).forEach(p => { nombres[p.id] = p.nombre || p.email; }); }
   const filaH = x => `<div>${fmt(x.fecha)} · <b>${esc(nombres[x.usuario_id] || 'Sistema')}</b> cambió ${esc(x.campo)}: ${esc(x.anterior || '—')} → ${esc(x.nuevo || '—')}</div>`;
   const filaA = x => `<div>${fmt(x.created_at)} · <b>${esc(x.usuario_nombre || '—')}</b> abrió «${esc(x.nombre || 'documento')}»</div>`;
-  el.innerHTML = ((h.data || []).map(filaH).join('') + (a.data || []).map(filaA).join('')) || 'Sin movimientos.';
+  // Primera línea de la historia: cuándo (fecha y hora) y quién cargó la venta
+  const c = contratos.find(x => x.id === id), quien = c && (((PERF.find(p => p.id === c.cargada_por) || {}).nombre) || (c.owner && (c.owner.nombre || c.owner.email)));
+  const filaC = c ? `<div>${fmt(c.cargada_en || c.created_at)} · <b>${esc(quien || '—')}</b> cargó la venta</div>` : '';
+  el.innerHTML = ((h.data || []).map(filaH).join('') + filaC + (a.data || []).map(filaA).join('')) || 'Sin movimientos.';
 }
 
 /* ===== Liquidaciones ===== */
