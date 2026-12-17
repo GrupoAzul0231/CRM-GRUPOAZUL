@@ -304,7 +304,7 @@ body{background:#f8f9fa;font-family:'Segoe UI',Tahoma,sans-serif}
     <section id="v-contratos" class="view">
       <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
         <h4 class="fw-bold mb-0">Contratos <span id="cnt" class="badge bg-secondary fs-6"></span></h4>
-        <div class="d-flex gap-2 flex-wrap"><input id="q" class="form-control" style="max-width:260px" placeholder="Buscar cliente, CUPS, DNI, ref..." oninput="render(); buscarAntiguas()">
+        <div class="d-flex gap-2 flex-wrap"><input id="q" class="form-control" style="max-width:260px" placeholder="Buscar cliente, CUPS, DNI, ref..." oninput="buscarLista()">
           <button class="btn btn-outline-primary" data-bs-toggle="modal" data-bs-target="#mFiltro"><i class="fas fa-filter me-1"></i>Filtro</button>
           <button id="btn-limpiar" class="btn btn-outline-secondary d-none" onclick="limpiarFiltros()"><i class="fas fa-eraser me-1"></i>Limpiar filtros</button>
           <button id="btn-export" class="btn btn-success d-none" onclick="exportarCSV()"><i class="fas fa-file-excel me-1"></i>Exportar a Excel</button></div>
@@ -316,6 +316,7 @@ body{background:#f8f9fa;font-family:'Segoe UI',Tahoma,sans-serif}
           <tbody id="tbody"></tbody>
         </table>
       </div></div>
+      <div id="paginas" class="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-2"></div>
     </section>
 
     <!-- EQUIPO -->
@@ -910,7 +911,7 @@ function buscarAntiguas() {
       .or(['cliente', 'dni', 'cups_luz', 'cups_gas', 'referencia', 'telefono', 'tel_fijo'].map(k => k + '.ilike.' + v).join(',')).limit(200);
     if (error || n !== BUSQ_N || ((document.getElementById('q') || {}).value || '').trim() !== t0) return;
     const ya = new Set(contratos.map(c => c.id)), nuevas = (data || []).filter(c => !ya.has(c.id));
-    if (nuevas.length) { contratos = contratos.concat(nuevas); if (!hayAbiertos()) render(); }
+    if (nuevas.length) { contratos = contratos.concat(nuevas); }
   }, 400);
 }
 async function traerContratos() {
@@ -931,7 +932,7 @@ async function cargar() {
   const { data: ci } = await db.from('cierres_mes').select('fecha').order('fecha', { ascending: false }).limit(1);
   if (n !== CARGA_N) return;
   corte = ci && ci[0] ? new Date(ci[0].fecha) : null;
-  contratos = data; ULT_CARGA = Date.now(); dash(); render(); pintarMiComision(); buscarAntiguas();
+  contratos = data; ULT_CARGA = Date.now(); dash(); render(); pintarMiComision();
 }
 function dash() {
   document.getElementById('corte-info').textContent = corte ? 'Conteo desde el ' + fmt(corte) : 'Conteo: todos los contratos';
@@ -944,13 +945,13 @@ function dash() {
 }
 function filtrar(k) {
   // Desde el tablero siempre se muestra el estado pinchado (antes, pinchar dos veces el mismo lo quitaba)
-  filtro = k; soloMes = true;
+  filtro = k; soloMes = true; PAG.n = 1;
   const q = document.getElementById('q'); if (q) q.value = '';
   dash(); render();
   vista('v-contratos', document.querySelectorAll('.nav-l')[1]);
 }
 function verTodos() {
-  filtro = ''; soloMes = false;
+  filtro = ''; soloMes = false; PAG.n = 1;
   const q = document.getElementById('q'); if (q) q.value = '';
   limpiarFiltros(); dash(); render();
 }
@@ -961,8 +962,7 @@ function pintarVistaInfo() {
   if (soloMes) partes.push('<b>solo las que cuentan este mes</b>');
   if (q.trim()) partes.push('búsqueda «<b>' + esc(q.trim()) + '</b>»');
   if (FILTRO) partes.push('<b>filtro avanzado</b>');
-  const hist = TODO_HIST ? `<div class="small text-muted mb-2"><i class="fas fa-clock-rotate-left me-1"></i>Mostrando todas las ventas, también las antiguas. <button class="btn btn-sm btn-link p-0 align-baseline" onclick="verAntiguas(false)">Volver a los últimos ${MESES_CARGA} meses</button></div>`
-    : `<div class="small text-muted mb-2"><i class="fas fa-clock-rotate-left me-1"></i>Se muestran las ventas de los últimos ${MESES_CARGA} meses y todas las que siguen abiertas. La búsqueda encuentra también las antiguas. <button class="btn btn-sm btn-link p-0 align-baseline" onclick="verAntiguas(true)">Ver también las antiguas</button></div>`;
+  const hist = '';
   box.innerHTML = (partes.length ? `<div class="vista-info"><i class="fas fa-filter me-1"></i>Mostrando: ${partes.join(' · ')}<button class="btn btn-sm btn-link p-0 ms-2" onclick="verTodos()">Ver todos los contratos</button></div>` : '') + hist;
 }
 /* ---------- LISTA DE CONTRATOS (una línea por venta, columnas ordenables) ---------- */
@@ -979,21 +979,109 @@ const COLS_C = [
   ['Estado', c => (EST[c.estado] || [])[1] || c.estado || ''], ['Cliente', c => (c.cliente || '').toLowerCase()], ['Compañía', c => c.compania || ''],
   ['Fecha venta', c => c.created_at || ''], ['Actualización', c => c.updated_at || ''], ['Documento', c => c.dni || ''], ['Comercial', c => nomVend(c).toLowerCase()], ['Liq.', c => (c.liquidada_mes ? 2 : c.estado === 'FORMALIZADO' ? 1 : 0)]];
 let ORDEN = { i: 0, dir: 1 };
-function ordenarPor(i) { if (!COLS_C[i][1]) return; ORDEN = ORDEN.i === i ? { i, dir: -ORDEN.dir } : { i, dir: 1 }; render(); }
+function ordenarPor(i) { if (!COLS_C[i][1]) return; ORDEN = ORDEN.i === i ? { i, dir: -ORDEN.dir } : { i, dir: 1 }; PAG.n = 1; render(); }
 function pintarCabecera() {
   const th = document.getElementById('thead-c'); if (!th) return;
   th.innerHTML = COLS_C.map(([t, f], i) => f ? `<th class="${ORDEN.i === i ? 'on' : ''}" onclick="ordenarPor(${i})">${t}<span class="ord">${ORDEN.i === i ? (ORDEN.dir > 0 ? '▲' : '▼') : '↑↓'}</span></th>` : '<th></th>').join('');
 }
+/* ---------- Lista paginada: cada página se pide a Supabase (todas las ventas, sin límite de meses) ---------- */
+const PAG = { n: 1, tam: 50, total: 0, filas: [], cargando: false };
+try { const t = +localStorage.getItem('crm-pag-tam'); if ([25, 50, 100].includes(t)) PAG.tam = t; } catch (_) {}
+let LISTA_N = 0, LISTA_T = null;
+// Una venta por id: la de la página que se ve o la de los datos del tablero
+const cBy = id => PAG.filas.find(x => x.id === id) || contratos.find(x => x.id === id);
+const limpiaQ = t => String(t || '').replace(/[",()*\\:]/g, ' ').replace(/\s+/g, ' ').trim();
+const isoDia = (d, sig) => { const x = new Date(d + 'T00:00:00'); if (sig) x.setDate(x.getDate() + 1); return x.toISOString(); };
+const TXT_COLS = { cliente: ['cliente'], dni: ['dni'], tel: ['telefono', 'telefono_fijo'], email: ['email'], cups: ['cups_luz', 'cups_gas'], iban: ['iban'], pob: ['poblacion'], prov: ['provincia'] };
+const ilikes = (cols, v) => cols.map(k => `${k}.ilike."*${v}*"`);
+function consultaLista(opts) {
+  let q = db.from('contratos').select(SEL_CONTRATOS, opts);
+  const ands = [];
+  if (filtro) q = q.eq('estado', filtro);
+  if (soloMes && corte) { const c = corte.toISOString(); ands.push(`or(arrastrado.is.true,created_at.gte.${c},updated_at.gte.${c})`); }
+  const t = limpiaQ((document.getElementById('q') || {}).value);
+  if (t) { const cs = ilikes(['cliente', 'cups_luz', 'cups_gas', 'dni', 'referencia', 'telefono', 'telefono_fijo', 'tel_fijo'], t), dig = t.replace(/\s/g, '');
+    if (/^\d{9}$/.test(dig)) cs.push(`tel_lineas.cs.[{"numero":"${dig}"}]`);
+    ands.push('or(' + cs.join(',') + ')'); }
+  const f = FILTRO;
+  if (f) {
+    for (const [k, , campo] of FDATES) { const [a, b] = f.fechas[k], ts = campo === 'created_at' || campo === 'updated_at';
+      if (a) q = q.gte(campo, ts ? isoDia(a) : a);
+      if (b) q = ts ? q.lt(campo, isoDia(b, true)) : q.lte(campo, b); }
+    if (f.estados.length) q = q.in('estado', f.estados);
+    if (f.comp) q = q.eq('compania', f.comp);
+    if (f.vend && f.vend.length) q = q.in('owner_id', f.vend);
+    if (f.equipo && f.equipo.length) { const ids = PERF.filter(u => f.equipo.some(sp => u.id === sp || desciende(u.id, sp))).map(u => u.id);
+      q = q.in('owner_id', ids.length ? ids : ['00000000-0000-0000-0000-000000000000']); }
+    if (f.liq === 'SI') q = q.not('liquidada_mes', 'is', null);
+    if (f.liq === 'NO') q = q.is('liquidada_mes', null).eq('estado', 'FORMALIZADO');
+    if (f.solar === 'SI') q = q.eq('tarifa_solar', true);
+    if (f.solar === 'NO') { q = q.not('cups_luz', 'is', null); ands.push('or(tarifa_solar.is.null,tarifa_solar.is.false)'); }
+    for (const [k] of FTXT) { const v = limpiaQ(f.txt[k]); if (v) ands.push('or(' + ilikes(TXT_COLS[k], v).join(',') + ')'); }
+  }
+  if (ands.length) q.url.searchParams.append('and', '(' + ands.join(',') + ')');
+  return q;
+}
+// Orden por columna en el servidor (misma columna que se pincha en la cabecera)
+const ORD_SRV = [null, ['contrata', 'cups_luz'], ['cups_luz', 'cups_gas'], ['estado'], ['cliente'], ['compania'], ['created_at'], ['updated_at'], ['dni'], ['owner(nombre)'], ['liquidada_mes', 'estado']];
+function ordenLista(q) {
+  if (ORDEN.i && ORD_SRV[ORDEN.i]) { const asc = ORDEN.dir > 0; ORD_SRV[ORDEN.i].forEach(c => { q = q.order(c, { ascending: asc, nullsFirst: asc }); }); }
+  return q.order('created_at', { ascending: false }).order('id', { ascending: false });
+}
+function buscarLista() { clearTimeout(LISTA_T); LISTA_T = setTimeout(() => { PAG.n = 1; render(); }, 350); }
 function render() {
-  const t = q.value.toLowerCase();
-  let lista = contratos.filter(c => (!filtro || c.estado === filtro) && (!soloMes || cuenta(c)) &&
-    [c.cliente, c.cups_luz, c.cups_gas, c.dni, c.referencia, c.telefono, c.telefono_fijo, c.tel_fijo, ...lineasDe(c).map(l => l.numero)].some(v => (v || '').toLowerCase().includes(t)) && pasa(c));
-  if (ORDEN.i && COLS_C[ORDEN.i][1]) { const f = COLS_C[ORDEN.i][1], d = ORDEN.dir;
-    lista = [...lista].sort((a, b) => { const x = f(a), y = f(b); return (x > y ? 1 : x < y ? -1 : 0) * d; }); }
-  ultima = lista; cnt.textContent = lista.length; pintarVistaInfo(); pintarCabecera();
+  clearTimeout(LISTA_T);
+  pintarVistaInfo(); pintarCabecera();
   document.getElementById('btn-export').classList.toggle('d-none', !(can('contratos.exportar') && FILTRO));
   document.getElementById('btn-limpiar').classList.toggle('d-none', !FILTRO);
-  tbody.innerHTML = lista.map(c => { const p = PRODUCTOS[prodDe(c)];
+  if (!perfil) return;
+  cargarPagina();
+}
+async function cargarPagina() {
+  const n = ++LISTA_N; PAG.cargando = true; pintarPaginas();
+  const desde = (PAG.n - 1) * PAG.tam;
+  const r = await conTiempo(ordenLista(consultaLista({ count: 'exact' })).range(desde, desde + PAG.tam - 1), 30000);
+  if (n !== LISTA_N) return;
+  PAG.cargando = false;
+  if (r.error) {
+    if (PAG.n > 1) { PAG.n = 1; return cargarPagina(); }          // la página ya no existe (p. ej. menos ventas tras filtrar)
+    pintarPaginas(); aviso('No se pudo cargar la lista de ventas (' + r.error.message + ').', 'error'); return;
+  }
+  PAG.total = r.count || 0; PAG.filas = r.data || [];
+  if (!PAG.filas.length && PAG.n > 1 && PAG.total) { PAG.n = Math.ceil(PAG.total / PAG.tam); return cargarPagina(); }
+  cnt.textContent = PAG.total.toLocaleString('es-CO'); pintarFilas(PAG.filas); pintarPaginas();
+}
+function pintarPaginas() {
+  const el = document.getElementById('paginas'); if (!el) return;
+  const np = Math.max(1, Math.ceil(PAG.total / PAG.tam)), n = Math.min(PAG.n, np), f = x => x.toLocaleString('es-CO');
+  let nums = '', prev = 0;
+  for (let i = 1; i <= np; i++) { if (!(i === 1 || i === np || Math.abs(i - n) <= 2)) continue;
+    if (i - prev > 1) nums += '<li class="page-item disabled"><span class="page-link">…</span></li>';
+    nums += `<li class="page-item${i === n ? ' active' : ''}"><button type="button" class="page-link" onclick="irPagina(${i})">${i}</button></li>`; prev = i; }
+  const d = PAG.total ? (n - 1) * PAG.tam + 1 : 0, h = Math.min(PAG.total, n * PAG.tam);
+  el.innerHTML = `<div class="small text-muted">${PAG.cargando ? '<span class="spinner-border spinner-border-sm me-1"></span>' : ''}Mostrando ${f(d)}–${f(h)} de ${f(PAG.total)} ventas</div>
+    <ul class="pagination pagination-sm mb-0 flex-wrap"><li class="page-item${n <= 1 ? ' disabled' : ''}"><button type="button" class="page-link" onclick="irPagina(${n - 1})">« Anterior</button></li>${nums}
+    <li class="page-item${n >= np ? ' disabled' : ''}"><button type="button" class="page-link" onclick="irPagina(${n + 1})">Siguiente »</button></li></ul>
+    <div class="d-flex align-items-center gap-1 small"><span class="text-muted">Por página</span><select class="form-select form-select-sm" style="width:auto" onchange="tamPagina(this.value)">${[25, 50, 100].map(v => `<option${v === PAG.tam ? ' selected' : ''}>${v}</option>`).join('')}</select></div>`;
+}
+function irPagina(i) {
+  const np = Math.max(1, Math.ceil(PAG.total / PAG.tam)); i = Math.max(1, Math.min(np, i)); if (i === PAG.n) return;
+  PAG.n = i; render(); const v = document.getElementById('v-contratos'); if (v && v.scrollIntoView) v.scrollIntoView({ block: 'start' });
+}
+function tamPagina(v) { PAG.tam = [25, 50, 100].includes(+v) ? +v : 50; try { localStorage.setItem('crm-pag-tam', PAG.tam); } catch (_) {} PAG.n = 1; render(); }
+// Para Excel: todas las ventas que cumplen el filtro (no solo la página), en el orden de la lista
+async function traerFiltradas() {
+  const out = new Map(); let ult = null;
+  for (;;) { let q = consultaLista(); if (ult !== null) q = q.lt('id', ult);
+    const { data, error } = await q.order('id', { ascending: false }).limit(1000);
+    if (error) return { data: null, error };
+    (data || []).forEach(c => out.set(c.id, c)); if (!data || data.length < 1000) break; ult = data[data.length - 1].id; }
+  let lista = [...out.values()].sort((a, z) => String(z.created_at).localeCompare(String(a.created_at)) || z.id - a.id);
+  if (ORDEN.i && COLS_C[ORDEN.i][1]) { const fn = COLS_C[ORDEN.i][1], d = ORDEN.dir; lista = lista.sort((a, b) => { const x = fn(a), y = fn(b); return (x > y ? 1 : x < y ? -1 : 0) * d; }); }
+  return { data: lista, error: null };
+}
+function pintarFilas(lista) {
+  tbody.innerHTML = lista.length ? lista.map(c => { const p = PRODUCTOS[prodDe(c)];
     return `
     <tr class="fila-c">
       <td class="c-xb"><button class="xb" id="xb-${c.id}" onclick="detalle(${c.id})" aria-label="Ver detalle"><i class="fas fa-plus"></i></button></td>
@@ -1005,7 +1093,8 @@ function render() {
       <td class="c-fv"><span class="d-md-none text-muted">Venta </span>${fFecha(c.created_at)}</td><td class="c-fa">${fFecha(c.updated_at)}</td>
       <td class="c-doc">${esc(c.dni || '—')}</td><td class="c-vend">${vendHtml(c)}</td><td class="text-center c-liq">${liqIcono(c)}</td>
     </tr>
-    <tr id="d-${c.id}" style="display:none;background:var(--fila-det,#f8fafc)"><td colspan="${COLS_C.length}"></td></tr>`; }).join('');
+    <tr id="d-${c.id}" style="display:none;background:var(--fila-det,#f8fafc)"><td colspan="${COLS_C.length}"></td></tr>`; }).join('')
+    : `<tr><td colspan="${COLS_C.length}" class="text-center text-muted py-4">No hay ventas con estos filtros.</td></tr>`;
 }
 
 /* Producto de la venta: Luz, Gas, Dual (luz y gas) o Socio (ONG) */
@@ -1044,7 +1133,7 @@ function tabDet(id, k) {
 async function detalle(id) {
   const row = document.getElementById('d-' + id), btn = document.getElementById('xb-' + id);
   if (row.style.display !== 'none') { row.style.display = 'none'; btn.innerHTML = '<i class="fas fa-plus"></i>'; if (pendRender && !hayAbiertos()) { pendRender = false; render(); } return; }
-  const c = contratos.find(x => x.id === id); if (!c || !row) return;
+  const c = cBy(id); if (!c || !row) return;
   row.style.display = 'table-row'; btn.innerHTML = '<i class="fas fa-minus"></i>';
   // Un dato del cliente: etiqueta arriba y valor grande; "Falta" en naranja si es obligatorio y está vacío
   const campo = (l, v, o = {}) => `<div class="${o.col || 'col-sm-6 col-xl-4'}"><span class="lb">${l}</span><div class="dv">${v ? (o.html || esc(v)) + (o.copiar ? cpBtn(v) : '') : o.falta ? '<span class="falta"><i class="fas fa-triangle-exclamation me-1"></i>Falta</span>' : '<span class="text-muted fw-normal">—</span>'}</div></div>`;
@@ -1236,7 +1325,7 @@ async function verDoc(path) {
 /* ---------- SOLO DIRECTOR: estado + fecha de activación ---------- */
 const MOTIVO = ['BAJA', 'BAJA NO DESCOMISIONABLE', 'KO VALOR CREDITICIO', 'CANCELADO'];
 async function guardarDir(id) {
-  const c = contratos.find(x => x.id === id); if (!c) return;
+  const c = cBy(id); if (!c) return;
   // Dual: fecha de luz y de gas. Si solo se formaliza una (o en fechas distintas) la venta se divide en dos
   const fl = document.getElementById('fal-' + id), fg = document.getElementById('fag-' + id);
   if (fl && fg && (fl.value || fg.value)) {
@@ -1290,7 +1379,7 @@ async function guardarDir(id) {
 }
 // El CRM decide si una baja resta comisión (Baja) o no (Baja no descomisionable); se le explica al director
 function avisoClaseBaja(id, pedido) {
-  const c = contratos.find(x => x.id === id); if (!c || !['BAJA', 'BAJA NO DESCOMISIONABLE'].includes(pedido) || c.estado === pedido) return;
+  const c = cBy(id); if (!c || !['BAJA', 'BAJA NO DESCOMISIONABLE'].includes(pedido) || c.estado === pedido) return;
   const ext = externoDe(c.owner_id);
   if (c.estado === 'BAJA NO DESCOMISIONABLE') alert('Se guardó como BAJA NO DESCOMISIONABLE: la venta no está marcada como liquidada' + (ext ? '' : ' o la baja es posterior al tiempo de retrocomisión') + ', así que no resta comisión.\n\nSi la venta sí se pagó, márquela como liquidada y pasará sola a Baja.');
   else if (c.estado === 'BAJA') alert(ext ? 'Se guardó como BAJA: es de un equipo externo y la venta estaba liquidada, así que se descuenta (para los externos no hay tiempo de retrocomisión).' : 'Se guardó como BAJA: la venta estaba liquidada y la baja está dentro del tiempo de retrocomisión, así que resta comisión.');
@@ -1310,7 +1399,7 @@ function abrirCancelar(id) {
 }
 function cerrarCancelar(id) { document.getElementById('cxw-' + id).innerHTML = botonCancelar(id); }
 async function cancelarVenta(id) {
-  const c = contratos.find(x => x.id === id), ta = document.getElementById('cxm-' + id); if (!c || !ta) return;
+  const c = cBy(id), ta = document.getElementById('cxm-' + id); if (!c || !ta) return;
   const motivo = ta.value.trim();
   if (!motivo) { ta.classList.add('is-invalid'); ta.focus(); return; }
   const { error } = await db.rpc('cancelar_contrato', { p_contrato: id, p_motivo: motivo });
@@ -1402,7 +1491,7 @@ function aLocal(v) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 async function cambiarFechaVenta(id) {
-  const c = contratos.find(x => x.id === id), el = document.getElementById('fv-' + id); if (!c || !el) return;
+  const c = cBy(id), el = document.getElementById('fv-' + id); if (!c || !el) return;
   if (!el.value) { alert('Escriba la fecha de venta.'); return; }
   const nueva = new Date(el.value);
   if (isNaN(nueva)) { alert('La fecha no es válida.'); return; }
@@ -1468,7 +1557,7 @@ function vendedoresPara(c) {
   return l;
 }
 async function reasignar(id) {
-  const c = contratos.find(x => x.id === id), sel = document.getElementById('ow-' + id), nuevo = sel.value;
+  const c = cBy(id), sel = document.getElementById('ow-' + id), nuevo = sel.value;
   if (!c || nuevo === c.owner_id) { aviso('Esa persona ya es el vendedor de esta venta.', 'info'); return; }
   const nombre = sel.options[sel.selectedIndex].text;
   if (!confirm('¿Asignar la venta ' + c.referencia + ' a ' + nombre + '?\n\nDesde ahora la venta y su comisión serán de esa persona.')) return;
@@ -1572,7 +1661,7 @@ function abrirNuevo() {
 }
 const puedeEditarContrato = c => !!c && (esDir() || (can('contratos.editar') && ['comercial', 'supervisor'].includes(perfil && perfil.rol) && c.estado === 'PENDIENTE DE SUBIR DOCUMENTACION'));
 function abrirEditar(id) {
-  const c = contratos.find(x => x.id === id); if (!puedeEditarContrato(c)) return;
+  const c = cBy(id); if (!puedeEditarContrato(c)) return;
   EDIT = id;
   document.querySelector('#mNuevo form').reset(); limpiarForm(); llenarCompanias(c.compania);
   const pon = (i, v) => { const el = document.getElementById(i); if (el) el.value = v ?? ''; };
@@ -1755,7 +1844,7 @@ function retroCumple(comp, act) { const m = retroMeses(comp, act); return m == n
 const puedePedirCartera = c => !!c && !!perfil && !SOY_EXT && !externoDe(c.owner_id)
   && (esDir() || c.owner_id === perfil.id || (perfil.rol === 'supervisor' && desciende(c.owner_id, perfil.id)));
 async function pintarCarteraVenta(id) {
-  const box = document.getElementById('cart-' + id), c = contratos.find(x => x.id === id);
+  const box = document.getElementById('cart-' + id), c = cBy(id);
   if (!box || !c || c.estado !== 'FORMALIZADO' || !c.fecha_activacion || !puedePedirCartera(c)) { if (box) box.innerHTML = ''; return; }
   const desde = retroCumple(c.compania, c.fecha_activacion), meses = retroMeses(c.compania, c.fecha_activacion), hoy = hoyCO();
   if (!desde) { box.innerHTML = esDir() ? '<div class="cart-box mb-2 text-muted"><i class="fas fa-right-left me-1"></i>La campaña ' + esc(c.compania) + ' no tiene configurada la retrocomisión (pantalla Comisiones).</div>' : ''; return; }
@@ -1774,7 +1863,7 @@ async function pintarCarteraVenta(id) {
   box.innerHTML = `<div class="cart-box mb-2 d-flex flex-wrap align-items-center gap-2">${txt}</div>`;
 }
 async function solicitarCartera(id) {
-  const c = contratos.find(x => x.id === id); if (!c) return;
+  const c = cBy(id); if (!c) return;
   const motivo = (prompt('Solicitar cartera de ' + c.referencia + ' · ' + c.cliente + '\n\nEscriba el motivo (obligatorio):') || '').trim();
   if (!motivo) return;
   const { error } = await db.rpc('solicitar_cartera', { p_contrato: id, p_motivo: motivo });
@@ -1864,7 +1953,7 @@ async function eliminarUsuario(id) {
   aviso('Usuario eliminado.'); cargarEquipo(); cargar();
 }
 async function eliminarContrato(id) {
-  const c = contratos.find(x => x.id === id);
+  const c = cBy(id);
   if (!confirm('¿Eliminar definitivamente el contrato ' + c.referencia + ' de ' + c.cliente + '?\n\nSe borran también sus documentos y comentarios. No se puede deshacer.')) return;
   const { data: docs } = await db.from('documentos').select('path').eq('contrato_id', id);
   if (docs && docs.length) {
@@ -1910,7 +1999,7 @@ async function enviarMsg(id) {
   if (inc) {
     if (!inc.value) { alert('Elija en qué estado queda la venta antes de enviar el comentario.'); if (inc.focus) inc.focus(); return; }
     if (['CANCELADO', 'KO VALOR CREDITICIO'].includes(inc.value)) {
-      const c = contratos.find(x => x.id === id);
+      const c = cBy(id);
       if (!confirm('¿Pasar la venta ' + ((c && c.referencia) || '') + ' a ' + (EST[inc.value] ? EST[inc.value][1] : inc.value) + '?\n\nEl comentario quedará como motivo.')) return;
     }
     fila.pasar_a = inc.value;
@@ -1919,7 +2008,7 @@ async function enviarMsg(id) {
   if (error) { alert('No se pudo enviar: ' + error.message); return; }
   i.value = ''; if (inc) inc.value = ''; listarChat(id);
   const { data: n } = await db.from('contratos').select('estado').eq('id', id).single();
-  const k = contratos.find(x => x.id === id);
+  const k = cBy(id);
   if (n && k && n.estado !== k.estado) {
     k.estado = n.estado;
     const eb = document.getElementById('eb-' + id); if (eb) eb.innerHTML = badge(k.estado);
@@ -1956,15 +2045,12 @@ function leerFiltro() {
 function aplicarFiltros() {
   FILTRO = leerFiltro();
   const m = bootstrap.Modal.getInstance(document.getElementById('mFiltro')); if (m) m.hide();
-  // Si se filtran fechas anteriores a lo cargado, se cargan también las ventas antiguas
-  const viejo = !TODO_HIST && Object.values(FILTRO.fechas || {}).some(([d, h]) => (d && d < desdeCarga()) || (h && h < desdeCarga()));
-  if (viejo) { aviso('Cargando también las ventas antiguas para este filtro...'); verAntiguas(true); return; }
-  render();
+  PAG.n = 1; render();
 }
 function limpiarFiltros() {
   document.querySelectorAll('#filtro-body input').forEach(i => { if (i.type === 'checkbox') i.checked = false; else i.value = ''; });
   document.querySelectorAll('#filtro-body select').forEach(x => { x.value = ''; });
-  estEtiqueta(); ['f-vend', 'f-equipo'].forEach(i => { if (document.getElementById(i)) compEtiqueta(i); }); FILTRO = null; render();
+  estEtiqueta(); ['f-vend', 'f-equipo'].forEach(i => { if (document.getElementById(i)) compEtiqueta(i); }); FILTRO = null; PAG.n = 1; render();
 }
 /* Desplegable de vendedores del filtro: cada uno ve a los suyos */
 function llenarFiltroVend() {
@@ -2013,8 +2099,12 @@ function pasa(c) {
   for (const [k, , fn] of FTXT) { const t = f.txt[k]; if (t && !String(fn(c) || '').toLowerCase().includes(t)) return false; }
   return true;
 }
-function exportarCSV() {
+async function exportarCSV() {
   if (!can('contratos.exportar') || !FILTRO) return;
+  aviso('Preparando el Excel con todas las ventas del filtro...', 'info');
+  const rf = await traerFiltradas();
+  if (rf.error) { alert('No se pudo exportar: ' + rf.error.message); return; }
+  ultima = rf.data;
   const nomP = id => { const u = perfDe(id); return u ? (u.nombre || u.email) : ''; };
   const vend = c => (c.owner && (c.owner.nombre || c.owner.email)) || nomP(c.owner_id);
   const sup = c => { const u = perfDe(c.owner_id); return u && u.manager_id ? nomP(u.manager_id) : ''; };
@@ -2249,7 +2339,7 @@ async function listarHist(id) {
   const filaH = x => `<div>${fmt(x.fecha)} · <b>${esc(nombres[x.usuario_id] || 'Sistema')}</b> cambió ${esc(x.campo)}: ${esc(x.anterior || '—')} → ${esc(x.nuevo || '—')}</div>`;
   const filaA = x => `<div>${fmt(x.created_at)} · <b>${esc(x.usuario_nombre || '—')}</b> abrió «${esc(x.nombre || 'documento')}»</div>`;
   // Primera línea de la historia: cuándo (fecha y hora) y quién cargó la venta
-  const c = contratos.find(x => x.id === id), quien = c && (((PERF.find(p => p.id === c.cargada_por) || {}).nombre) || (c.owner && (c.owner.nombre || c.owner.email)));
+  const c = cBy(id), quien = c && (((PERF.find(p => p.id === c.cargada_por) || {}).nombre) || (c.owner && (c.owner.nombre || c.owner.email)));
   const filaC = c ? `<div>${fmt(c.cargada_en || c.created_at)} · <b>${esc(quien || '—')}</b> cargó la venta</div>` : '';
   el.innerHTML = ((h.data || []).map(filaH).join('') + filaC + (a.data || []).map(filaA).join('')) || 'Sin movimientos.';
 }
