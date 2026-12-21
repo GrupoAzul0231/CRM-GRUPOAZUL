@@ -262,7 +262,7 @@ body{background:#f8f9fa;font-family:'Segoe UI',Tahoma,sans-serif}
       <strong id="who" class="small" style="word-break:break-all">...</strong></div>
     <nav class="pt-2">
       <a href="#" class="nav-l on" onclick="vista('v-dash',this)" title="Tablero"><i class="fas fa-chart-area"></i><span class="lbl">Tablero</span></a>
-      <a href="#" class="nav-l" onclick="vista('v-contratos',this);filtro='';soloMes=false;dash();render()" title="Contratos"><i class="fas fa-file-contract"></i><span class="lbl">Contratos</span></a>
+      <a href="#" class="nav-l" onclick="vista('v-contratos',this);filtro='';soloMes=false;SOLO=null;dash();render()" title="Contratos"><i class="fas fa-file-contract"></i><span class="lbl">Contratos</span></a>
       <a href="#" id="nav-equipo" class="nav-l d-none" onclick="vista('v-equipo',this);cargarEquipo()" title="Equipo"><i class="fas fa-user-friends"></i><span class="lbl">Equipo</span></a>
       <a href="#" id="nav-liq" class="nav-l d-none" onclick="vista('v-liq',this);iniLiq()" title="Liquidaciones"><i class="fas fa-calculator"></i><span class="lbl">Liquidaciones</span></a>
       <a href="#" id="nav-cart" class="nav-l d-none" onclick="vista('v-cart',this);cargarCartera()" title="Cartera"><i class="fas fa-right-left"></i><span class="lbl">Cartera <span id="cart-n" class="badge bg-danger ms-1 d-none">0</span></span></a>
@@ -932,7 +932,8 @@ async function cargar() {
   const { data: ci } = await db.from('cierres_mes').select('fecha').order('fecha', { ascending: false }).limit(1);
   if (n !== CARGA_N) return;
   corte = ci && ci[0] ? new Date(ci[0].fecha) : null;
-  contratos = data; ULT_CARGA = Date.now(); dash(); render(); pintarMiComision();
+  contratos = data; ULT_CARGA = Date.now(); dash(); pintarMiComision();
+  await render();   // la lista ya está pintada cuando se vuelve a desplegar la venta guardada
 }
 function dash() {
   document.getElementById('corte-info').textContent = corte ? 'Conteo desde el ' + fmt(corte) : 'Conteo: todos los contratos';
@@ -945,13 +946,13 @@ function dash() {
 }
 function filtrar(k) {
   // Desde el tablero siempre se muestra el estado pinchado (antes, pinchar dos veces el mismo lo quitaba)
-  filtro = k; soloMes = true; PAG.n = 1;
+  filtro = k; soloMes = true; PAG.n = 1; SOLO = null;
   const q = document.getElementById('q'); if (q) q.value = '';
   dash(); render();
   vista('v-contratos', document.querySelectorAll('.nav-l')[1]);
 }
 function verTodos() {
-  filtro = ''; soloMes = false; PAG.n = 1;
+  filtro = ''; soloMes = false; PAG.n = 1; SOLO = null;
   const q = document.getElementById('q'); if (q) q.value = '';
   limpiarFiltros(); dash(); render();
 }
@@ -962,6 +963,7 @@ function pintarVistaInfo() {
   if (soloMes) partes.push('<b>solo las que cuentan este mes</b>');
   if (q.trim()) partes.push('búsqueda «<b>' + esc(q.trim()) + '</b>»');
   if (FILTRO) partes.push('<b>filtro avanzado</b>');
+  if (SOLO) partes.length = 0, partes.push('<b>solo la venta que abrió desde el aviso</b>');
   const hist = '';
   box.innerHTML = (partes.length ? `<div class="vista-info"><i class="fas fa-filter me-1"></i>Mostrando: ${partes.join(' · ')}<button class="btn btn-sm btn-link p-0 ms-2" onclick="verTodos()">Ver todos los contratos</button></div>` : '') + hist;
 }
@@ -987,9 +989,9 @@ function pintarCabecera() {
 /* ---------- Lista paginada: cada página se pide a Supabase (todas las ventas, sin límite de meses) ---------- */
 const PAG = { n: 1, tam: 50, total: 0, filas: [], cargando: false };
 try { const t = +localStorage.getItem('crm-pag-tam'); if ([25, 50, 100].includes(t)) PAG.tam = t; } catch (_) {}
-let LISTA_N = 0, LISTA_T = null;
+let LISTA_N = 0, LISTA_T = null, SOLO = null;   // SOLO: id de la venta abierta desde un aviso
 // Una venta por id: la de la página que se ve o la de los datos del tablero
-const cBy = id => PAG.filas.find(x => x.id === id) || contratos.find(x => x.id === id);
+const cBy = id => contratos.find(x => x.id === id) || PAG.filas.find(x => x.id === id);
 const limpiaQ = t => String(t || '').replace(/[",()*\\:]/g, ' ').replace(/\s+/g, ' ').trim();
 const isoDia = (d, sig) => { const x = new Date(d + 'T00:00:00'); if (sig) x.setDate(x.getDate() + 1); return x.toISOString(); };
 const TXT_COLS = { cliente: ['cliente'], dni: ['dni'], tel: ['telefono', 'telefono_fijo'], email: ['email'], cups: ['cups_luz', 'cups_gas'], iban: ['iban'], pob: ['poblacion'], prov: ['provincia'] };
@@ -997,6 +999,7 @@ const ilikes = (cols, v) => cols.map(k => `${k}.ilike."*${v}*"`);
 function consultaLista(opts) {
   let q = db.from('contratos').select(SEL_CONTRATOS, opts);
   const ands = [];
+  if (SOLO) return q.eq('id', SOLO);
   if (filtro) q = q.eq('estado', filtro);
   if (soloMes && corte) { const c = corte.toISOString(); ands.push(`or(arrastrado.is.true,created_at.gte.${c},updated_at.gte.${c})`); }
   const t = limpiaQ((document.getElementById('q') || {}).value);
@@ -1028,14 +1031,14 @@ function ordenLista(q) {
   if (ORDEN.i && ORD_SRV[ORDEN.i]) { const asc = ORDEN.dir > 0; ORD_SRV[ORDEN.i].forEach(c => { q = q.order(c, { ascending: asc, nullsFirst: asc }); }); }
   return q.order('created_at', { ascending: false }).order('id', { ascending: false });
 }
-function buscarLista() { clearTimeout(LISTA_T); LISTA_T = setTimeout(() => { PAG.n = 1; render(); }, 350); }
+function buscarLista() { SOLO = null; clearTimeout(LISTA_T); LISTA_T = setTimeout(() => { PAG.n = 1; render(); }, 350); }
 function render() {
   clearTimeout(LISTA_T);
   pintarVistaInfo(); pintarCabecera();
   document.getElementById('btn-export').classList.toggle('d-none', !(can('contratos.exportar') && FILTRO));
   document.getElementById('btn-limpiar').classList.toggle('d-none', !FILTRO);
   if (!perfil) return;
-  cargarPagina();
+  return cargarPagina();
 }
 async function cargarPagina() {
   const n = ++LISTA_N; PAG.cargando = true; pintarPaginas();
@@ -1927,6 +1930,7 @@ async function responderCartera(sid, aceptar) {
 }
 async function irAContrato(cid) {
   document.getElementById('q').value = ''; filtro = ''; soloMes = false; limpiarFiltros();
+  SOLO = cid; PAG.n = 1;   // la venta puede ser antigua o no estar en la primera página: se muestra solo ella
   await cargar();
   vista('v-contratos', document.querySelectorAll('.nav-l')[1]);
   const row = document.getElementById('d-' + cid);
@@ -2045,12 +2049,12 @@ function leerFiltro() {
 function aplicarFiltros() {
   FILTRO = leerFiltro();
   const m = bootstrap.Modal.getInstance(document.getElementById('mFiltro')); if (m) m.hide();
-  PAG.n = 1; render();
+  PAG.n = 1; SOLO = null; render();
 }
 function limpiarFiltros() {
   document.querySelectorAll('#filtro-body input').forEach(i => { if (i.type === 'checkbox') i.checked = false; else i.value = ''; });
   document.querySelectorAll('#filtro-body select').forEach(x => { x.value = ''; });
-  estEtiqueta(); ['f-vend', 'f-equipo'].forEach(i => { if (document.getElementById(i)) compEtiqueta(i); }); FILTRO = null; PAG.n = 1; render();
+  estEtiqueta(); ['f-vend', 'f-equipo'].forEach(i => { if (document.getElementById(i)) compEtiqueta(i); }); FILTRO = null; PAG.n = 1; SOLO = null; render();
 }
 /* Desplegable de vendedores del filtro: cada uno ve a los suyos */
 function llenarFiltroVend() {
@@ -2306,6 +2310,7 @@ async function abrirNotif(nid, cid) {
   contarNotifs();
   const dd = bootstrap.Dropdown.getInstance(document.getElementById('btn-bell')); if (dd) dd.hide();
   document.getElementById('q').value = ''; filtro = ''; soloMes = false; limpiarFiltros();
+  SOLO = cid; PAG.n = 1;   // la venta puede ser antigua o no estar en la primera página: se muestra solo ella
   await cargar();
   vista('v-contratos', document.querySelectorAll('.nav-l')[1]);
   const row = document.getElementById('d-' + cid);
