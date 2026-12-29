@@ -1026,6 +1026,8 @@ const isoDia = (d, sig) => { const x = new Date(d + 'T00:00:00'); if (sig) x.set
 const TXT_COLS = { cliente: ['cliente'], dni: ['dni'], tel: ['telefono', 'telefono_fijo'], email: ['email'], cups: ['cups_luz', 'cups_gas'], iban: ['iban'], pob: ['poblacion'], prov: ['provincia'] };
 // Un CUPS, documento, IBAN o teléfono pegado con espacios, puntos o guiones también se busca junto
 const junto = t => { const j = t.replace(/[\s.\-]/g, ''); return j !== t && /\d{3}/.test(j) ? j : ''; };
+// CUPS pegado con su final (0F, 1P…): se busca también sin él, porque el suministro lo identifican los 20 primeros caracteres
+const sinFinal = t => { const j = t.replace(/[\s.\-]/g, ''); return /\d{4}[a-z]{2}\d[a-z]$/i.test(j) ? j.slice(0, -2) : ''; };
 const ilikes = (cols, v) => cols.map(k => `${k}.ilike."*${v}*"`);
 function consultaLista(opts) {
   let q = db.from('contratos').select(SEL_CONTRATOS, opts);
@@ -1035,6 +1037,7 @@ function consultaLista(opts) {
   if (soloMes && corte) { const c = corte.toISOString(); ands.push(`or(arrastrado.is.true,created_at.gte.${c},updated_at.gte.${c})`); }
   const t = limpiaQ((document.getElementById('q') || {}).value);
   if (t) { const cs = ilikes(['cliente', 'cups_luz', 'cups_gas', 'dni', 'referencia', 'telefono', 'telefono_fijo', 'tel_fijo'], t), dig = t.replace(/\s/g, '');
+    if (sinFinal(t)) cs.push(...ilikes(['cups_luz', 'cups_gas'], sinFinal(t)));
     if (junto(t)) cs.push(...ilikes(['cups_luz', 'cups_gas', 'dni', 'telefono', 'telefono_fijo', 'tel_fijo'], junto(t)));
     if (/^\d{9}$/.test(dig)) cs.push(`tel_lineas.cs.[{"numero":"${dig}"}]`);
     ands.push('or(' + cs.join(',') + ')'); }
@@ -1052,7 +1055,7 @@ function consultaLista(opts) {
     if (f.liq === 'NO') q = q.is('liquidada_mes', null).eq('estado', 'FORMALIZADO');
     if (f.solar === 'SI') q = q.eq('tarifa_solar', true);
     if (f.solar === 'NO') { q = q.not('cups_luz', 'is', null); ands.push('or(tarifa_solar.is.null,tarifa_solar.is.false)'); }
-    for (const [k] of FTXT) { const v = limpiaQ(f.txt[k]); if (v) ands.push('or(' + [...ilikes(TXT_COLS[k], v), ...(['dni', 'cups', 'iban', 'tel'].includes(k) && junto(v) ? ilikes(TXT_COLS[k], junto(v)) : [])].join(',') + ')'); }
+    for (const [k] of FTXT) { const v = limpiaQ(f.txt[k]); if (v) ands.push('or(' + [...ilikes(TXT_COLS[k], v), ...(['dni', 'cups', 'iban', 'tel'].includes(k) && junto(v) ? ilikes(TXT_COLS[k], junto(v)) : []), ...(k === 'cups' && sinFinal(v) ? ilikes(TXT_COLS[k], sinFinal(v)) : [])].join(',') + ')'); }
   }
   if (ands.length) q.url.searchParams.append('and', '(' + ands.join(',') + ')');
   return q;
