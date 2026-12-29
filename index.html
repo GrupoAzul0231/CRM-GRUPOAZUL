@@ -262,7 +262,7 @@ body{background:#f8f9fa;font-family:'Segoe UI',Tahoma,sans-serif}
       <strong id="who" class="small" style="word-break:break-all">...</strong></div>
     <nav class="pt-2">
       <a href="#" class="nav-l on" onclick="vista('v-dash',this)" title="Tablero"><i class="fas fa-chart-area"></i><span class="lbl">Tablero</span></a>
-      <a href="#" class="nav-l" onclick="vista('v-contratos',this);filtro='';soloMes=false;SOLO=null;dash();render()" title="Contratos"><i class="fas fa-file-contract"></i><span class="lbl">Contratos</span></a>
+      <a href="#" class="nav-l" onclick="vista('v-contratos',this);filtro='';soloMes=false;SOLO=null;PAG.n=1;dash();render()" title="Contratos"><i class="fas fa-file-contract"></i><span class="lbl">Contratos</span></a>
       <a href="#" id="nav-equipo" class="nav-l d-none" onclick="vista('v-equipo',this);cargarEquipo()" title="Equipo"><i class="fas fa-user-friends"></i><span class="lbl">Equipo</span></a>
       <a href="#" id="nav-liq" class="nav-l d-none" onclick="vista('v-liq',this);iniLiq()" title="Liquidaciones"><i class="fas fa-calculator"></i><span class="lbl">Liquidaciones</span></a>
       <a href="#" id="nav-cart" class="nav-l d-none" onclick="vista('v-cart',this);cargarCartera()" title="Cartera"><i class="fas fa-right-left"></i><span class="lbl">Cartera <span id="cart-n" class="badge bg-danger ms-1 d-none">0</span></span></a>
@@ -365,7 +365,7 @@ body{background:#f8f9fa;font-family:'Segoe UI',Tahoma,sans-serif}
 </div>
 
 <!-- MODAL NUEVO CONTRATO -->
-<div class="modal fade" id="mNuevo" tabindex="-1"><div class="modal-dialog modal-xl modal-dialog-scrollable"><div class="modal-content">
+<div class="modal fade" id="mNuevo" tabindex="-1" data-bs-backdrop="static" data-bs-keyboard="false"><div class="modal-dialog modal-xl modal-dialog-scrollable"><div class="modal-content">
   <form onsubmit="nuevoContrato(event)">
     <div class="modal-header"><h5 class="modal-title fw-bold" id="mn-titulo">Registrar contrato</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
     <div class="modal-body"><div class="row g-3">
@@ -523,6 +523,7 @@ const PERMISOS = [
   ['Contratos', 'fa-file-contract', [
     ['contratos.crear', 'Crear contratos', 'Registrar ventas nuevas.'],
     ['contratos.editar', 'Editar contratos', 'Corregir los datos de sus ventas mientras están en P. subir documentación.'],
+    ['contratos.cups_final', 'Poner el final del CUPS (0F / 1P)', 'Solo añade o cambia el final. El resto del CUPS y de la ficha no se puede tocar.'],
     ['contratos.estado', 'Cambiar estado y fechas', 'Estado de la venta, fecha de activación y de baja.'],
     ['contratos.reasignar', 'Reasignar ventas', 'Pasar una venta a otro vendedor de su alcance.'],
     ['contratos.cancelar', 'Cancelar ventas', 'Cancelar ventas que nunca se formalizaron.'],
@@ -797,7 +798,9 @@ async function login(e) {
 async function logout() { await db.auth.signOut({ scope: 'local' }); location.reload(); }
 
 async function boot(user) {
-  const { data: p } = await db.from('profiles').select('*').eq('id', user.id).single();
+  let { data: p, error: ep } = await db.from('profiles').select('*').eq('id', user.id).maybeSingle();
+  if (ep) { await new Promise(r => setTimeout(r, 1500)); ({ data: p, error: ep } = await db.from('profiles').select('*').eq('id', user.id).maybeSingle()); }
+  if (ep) { const er = document.getElementById('login-err'); er.textContent = 'No se pudo conectar con el CRM. Compruebe su internet y recargue la página (F5).'; er.style.display = 'block'; return; }
   if (!p || !p.activo) { await db.auth.signOut({ scope: 'local' }); alert('Tu usuario no tiene acceso al CRM.'); return; }
   perfil = p; usuarioActual = user;
   if (p.debe_cambiar_clave) { mostrarClave(true, 'Por seguridad, cambia la contraseña temporal que recibiste por correo.'); return; }
@@ -924,16 +927,41 @@ async function traerContratos() {
   }
   return r;
 }
-async function cargar() {
+// Devuelve true si los datos quedaron cargados. Mientras dura, los cambios en vivo esperan (si no, la ficha se cerraba al guardar)
+let CARGANDO = 0;
+async function cargar() { CARGANDO++; try { return await cargarTodo(); } finally { CARGANDO--; } }
+async function cargarTodo() {
   const n = ++CARGA_N;
   const { data, error } = await traerContratos();
-  if (n !== CARGA_N) return;                       // ya llegó una carga más reciente
-  if (error) { aviso('No se pudieron cargar los contratos (' + error.message + '). Pulse F5 si no se arregla solo.', 'error'); return; }
+  if (n !== CARGA_N) return false;                 // ya llegó una carga más reciente
+  if (error) { aviso('No se pudieron cargar los contratos (' + error.message + '). Pulse F5 si no se arregla solo.', 'error'); return false; }
   const { data: ci } = await db.from('cierres_mes').select('fecha').order('fecha', { ascending: false }).limit(1);
-  if (n !== CARGA_N) return;
+  if (n !== CARGA_N) return false;
   corte = ci && ci[0] ? new Date(ci[0].fecha) : null;
   contratos = data; ULT_CARGA = Date.now(); dash(); pintarMiComision();
   await render();   // la lista ya está pintada cuando se vuelve a desplegar la venta guardada
+  return true;
+}
+// Final del CUPS (0F / 1P): permiso aparte, sin editar la ficha. La base de datos solo deja tocar esos dos caracteres
+function finalCupsHtml(c, tipo) {
+  const v = String((tipo === 'luz' ? c.cups_luz : c.cups_gas) || ''), fin = v.slice(20);
+  if (!can('contratos.cups_final') || v.length < 20 || !['', '0F', '1P'].includes(fin)) return '';
+  return `<div class="col-12 mt-1"><span class="lb">Final del CUPS</span><div class="btn-group btn-group-sm">${['0F', '1P'].map(f => `<button type="button" class="btn ${f === fin ? 'btn-primary' : 'btn-outline-primary'} py-0" ${f === fin ? 'disabled' : `onclick="ponerFinalCups(${c.id},'${tipo}','${f}',this)"`}>${f}</button>`).join('')}</div>${fin ? '' : ' <span class="small text-muted">sin poner</span>'}</div>`;
+}
+async function ponerFinalCups(id, tipo, fin, btn) {
+  const c = cBy(id); if (!c) return;
+  const v = tipo === 'luz' ? c.cups_luz : c.cups_gas, nuevo = v.slice(0, 20) + fin;
+  if (!confirm('CUPS de ' + tipo + ' de ' + c.cliente + '\n\nAhora: ' + v + '\nQuedará: ' + nuevo + '\n\n¿Es correcto?')) return;
+  btn.disabled = true;
+  const { error } = await db.rpc('poner_final_cups', { p_id: id, p_tipo: tipo, p_final: fin });
+  if (error) { btn.disabled = false; return alert('No se pudo poner el final del CUPS: ' + error.message); }
+  aviso('CUPS de ' + tipo + ' terminado en ' + fin + '.', 'ok');
+  await cargar(); reabrir(id);
+}
+// Vuelve a mostrar la ficha de una venta con los datos nuevos (nunca la cierra)
+function reabrir(id) {
+  const row = document.getElementById('d-' + id); if (!row) return;   // ya no está en la lista (p. ej. por el filtro)
+  row.style.display = 'none'; return detalle(id);
 }
 function dash() {
   document.getElementById('corte-info').textContent = corte ? 'Conteo desde el ' + fmt(corte) : 'Conteo: todos los contratos';
@@ -946,6 +974,7 @@ function dash() {
 }
 function filtrar(k) {
   // Desde el tablero siempre se muestra el estado pinchado (antes, pinchar dos veces el mismo lo quitaba)
+  if (FILTRO) limpiarFiltros();   // si no, la lista mostraría menos ventas que la tarjeta
   filtro = k; soloMes = true; PAG.n = 1; SOLO = null;
   const q = document.getElementById('q'); if (q) q.value = '';
   dash(); render();
@@ -995,6 +1024,8 @@ const cBy = id => contratos.find(x => x.id === id) || PAG.filas.find(x => x.id =
 const limpiaQ = t => String(t || '').replace(/[",()*\\:]/g, ' ').replace(/\s+/g, ' ').trim();
 const isoDia = (d, sig) => { const x = new Date(d + 'T00:00:00'); if (sig) x.setDate(x.getDate() + 1); return x.toISOString(); };
 const TXT_COLS = { cliente: ['cliente'], dni: ['dni'], tel: ['telefono', 'telefono_fijo'], email: ['email'], cups: ['cups_luz', 'cups_gas'], iban: ['iban'], pob: ['poblacion'], prov: ['provincia'] };
+// Un CUPS, documento, IBAN o teléfono pegado con espacios, puntos o guiones también se busca junto
+const junto = t => { const j = t.replace(/[\s.\-]/g, ''); return j !== t && /\d{3}/.test(j) ? j : ''; };
 const ilikes = (cols, v) => cols.map(k => `${k}.ilike."*${v}*"`);
 function consultaLista(opts) {
   let q = db.from('contratos').select(SEL_CONTRATOS, opts);
@@ -1004,6 +1035,7 @@ function consultaLista(opts) {
   if (soloMes && corte) { const c = corte.toISOString(); ands.push(`or(arrastrado.is.true,created_at.gte.${c},updated_at.gte.${c})`); }
   const t = limpiaQ((document.getElementById('q') || {}).value);
   if (t) { const cs = ilikes(['cliente', 'cups_luz', 'cups_gas', 'dni', 'referencia', 'telefono', 'telefono_fijo', 'tel_fijo'], t), dig = t.replace(/\s/g, '');
+    if (junto(t)) cs.push(...ilikes(['cups_luz', 'cups_gas', 'dni', 'telefono', 'telefono_fijo', 'tel_fijo'], junto(t)));
     if (/^\d{9}$/.test(dig)) cs.push(`tel_lineas.cs.[{"numero":"${dig}"}]`);
     ands.push('or(' + cs.join(',') + ')'); }
   const f = FILTRO;
@@ -1020,7 +1052,7 @@ function consultaLista(opts) {
     if (f.liq === 'NO') q = q.is('liquidada_mes', null).eq('estado', 'FORMALIZADO');
     if (f.solar === 'SI') q = q.eq('tarifa_solar', true);
     if (f.solar === 'NO') { q = q.not('cups_luz', 'is', null); ands.push('or(tarifa_solar.is.null,tarifa_solar.is.false)'); }
-    for (const [k] of FTXT) { const v = limpiaQ(f.txt[k]); if (v) ands.push('or(' + ilikes(TXT_COLS[k], v).join(',') + ')'); }
+    for (const [k] of FTXT) { const v = limpiaQ(f.txt[k]); if (v) ands.push('or(' + [...ilikes(TXT_COLS[k], v), ...(['dni', 'cups', 'iban', 'tel'].includes(k) && junto(v) ? ilikes(TXT_COLS[k], junto(v)) : [])].join(',') + ')'); }
   }
   if (ands.length) q.url.searchParams.append('and', '(' + ands.join(',') + ')');
   return q;
@@ -1134,21 +1166,21 @@ function tabDet(id, k) {
     if (p) p.style.display = x === k ? '' : 'none'; if (b) b.classList.toggle('active', x === k); });
 }
 async function detalle(id) {
-  const row = document.getElementById('d-' + id), btn = document.getElementById('xb-' + id);
+  const row = document.getElementById('d-' + id), btn = document.getElementById('xb-' + id); if (!row || !btn) return;
   if (row.style.display !== 'none') { row.style.display = 'none'; btn.innerHTML = '<i class="fas fa-plus"></i>'; if (pendRender && !hayAbiertos()) { pendRender = false; render(); } return; }
   const c = cBy(id); if (!c || !row) return;
   row.style.display = 'table-row'; btn.innerHTML = '<i class="fas fa-minus"></i>';
   // Un dato del cliente: etiqueta arriba y valor grande; "Falta" en naranja si es obligatorio y está vacío
   const campo = (l, v, o = {}) => `<div class="${o.col || 'col-sm-6 col-xl-4'}"><span class="lb">${l}</span><div class="dv">${v ? (o.html || esc(v)) + (o.copiar ? cpBtn(v) : '') : o.falta ? '<span class="falta"><i class="fas fa-triangle-exclamation me-1"></i>Falta</span>' : '<span class="text-muted fw-normal">—</span>'}</div></div>`;
-  const sel = `<select id="est-${id}" class="form-select form-select-sm">${ESTADOS.map(([k, l]) => `<option value="${k}" ${k === c.estado ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  const sel = `<select id="est-${id}" data-o="${esc(c.estado)}" class="form-select form-select-sm">${ESTADOS.map(([k, l]) => `<option value="${k}" ${k === c.estado ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
   const gest = puedeEditar() ? `
     <div class="col-12"><span class="lb">Estado de venta</span>${sel}</div>
     ${esDual(c) && !c.fecha_activacion ? `<div class="col-12"><div class="row g-2"><div class="col-6"><span class="lb">Activación luz</span><input id="fal-${id}" type="date" class="form-control form-control-sm" onchange="alActivar(${id})"></div>
     <div class="col-6"><span class="lb">Activación gas</span><input id="fag-${id}" type="date" class="form-control form-control-sm" onchange="alActivar(${id})"></div></div></div>`
-    : `<div class="col-12"><span class="lb">Fecha activación</span><input id="fa-${id}" type="date" class="form-control form-control-sm" value="${c.fecha_activacion || ''}" onchange="alActivar(${id})"></div>`}
+    : `<div class="col-12"><span class="lb">Fecha activación</span><input id="fa-${id}" type="date" class="form-control form-control-sm" value="${c.fecha_activacion || ''}" data-o="${c.fecha_activacion || ''}" onchange="alActivar(${id})"></div>`}
     ${esDual(c) && c.estado === 'FORMALIZADO' && !c.fecha_baja ? `<div class="col-12"><div class="row g-2"><div class="col-6"><span class="lb">Baja luz</span><input id="fbl-${id}" type="date" class="form-control form-control-sm" onchange="alBaja(${id})"></div>
     <div class="col-6"><span class="lb">Baja gas</span><input id="fbg-${id}" type="date" class="form-control form-control-sm" onchange="alBaja(${id})"></div></div></div>`
-    : `<div class="col-12"><span class="lb">Fecha de baja</span><input id="fb-${id}" type="date" class="form-control form-control-sm" value="${c.fecha_baja || ''}"></div>`}
+    : `<div class="col-12"><span class="lb">Fecha de baja</span><input id="fb-${id}" type="date" class="form-control form-control-sm" value="${c.fecha_baja || ''}" data-o="${c.fecha_baja || ''}" onchange="alBaja(${id})"></div>`}
     <div class="col-12"><button class="btn btn-sm btn-primary w-100" onclick="guardarDir(${id})"><i class="fas fa-floppy-disk me-1"></i>Guardar</button></div>`
     : `<div class="col-12"><span class="lb">Estado</span>${badge(c.estado)}</div>
        <div class="col-12"><span class="lb">Fecha activación</span>${fmtD(c.fecha_activacion)}</div>
@@ -1183,14 +1215,14 @@ async function detalle(id) {
         </div></div></div>
         ${c.contrata === 'TELEFONIA' ? telCard(c) : ''}
         ${c.cups_luz ? `<div class="${c.cups_gas ? 'col-md-6' : 'col-12'}"><div class="det-card"><div class="ct"><i class="fas fa-bolt me-1" style="color:#d97706"></i>Suministro de luz</div><div class="row g-2">
-          ${campo('CUPS luz', c.cups_luz, { copiar: true, col: 'col-12' })}${campo('Tarifa luz', c.tarifa_luz, { col: 'col-6' })}${campo('Potencia (kW)', c.potencia ? 'P1: ' + c.potencia + (c.potencia_p2 ? ' · P2: ' + c.potencia_p2 : '') : '', { col: 'col-6', falta: true })}
+          ${campo('CUPS luz', c.cups_luz, { copiar: true, col: 'col-12' })}${finalCupsHtml(c, 'luz')}${campo('Tarifa luz', c.tarifa_luz, { col: 'col-6' })}${campo('Potencia (kW)', c.potencia ? 'P1: ' + c.potencia + (c.potencia_p2 ? ' · P2: ' + c.potencia_p2 : '') : '', { col: 'col-6', falta: true })}
           ${campo('SVE', c.sva_luz, { col: 'col-6' })}${campo('Tarifa solar', c.tarifa_solar ? 'SI' : 'NO', { col: 'col-6' })}</div></div></div>` : ''}
         ${c.cups_gas ? `<div class="${c.cups_luz ? 'col-md-6' : 'col-12'}"><div class="det-card"><div class="ct"><i class="fas fa-fire me-1" style="color:#dc2626"></i>Suministro de gas</div><div class="row g-2">
-          ${campo('CUPS gas', c.cups_gas, { copiar: true, col: 'col-12' })}${campo('Tarifa gas', c.tarifa_gas, { col: 'col-6' })}${campo('SVG', c.svg, { col: 'col-6' })}</div></div></div>` : ''}
+          ${campo('CUPS gas', c.cups_gas, { copiar: true, col: 'col-12' })}${finalCupsHtml(c, 'gas')}${campo('Tarifa gas', c.tarifa_gas, { col: 'col-6' })}${campo('SVG', c.svg, { col: 'col-6' })}</div></div></div>` : ''}
       </div></div>
       <div class="col-lg-4"><div class="det-card"><div class="ct"><i class="fas fa-sliders me-1"></i>Gestión de la venta</div>
         <div class="row g-2 gest">${gest}${fechasAuto}${liqHtml(c, id)}${vend}</div>
-        <div id="cart-${id}" class="mt-2"></div>${comisionHtml(id)}
+        <div id="cart-${id}" class="mt-2"></div><div data-comv="${id}">${comisionHtml(id)}</div>
         ${mas ? `<details class="det-mas mt-2"${TAB_DET['mas' + id] ? ' open' : ''} ontoggle="TAB_DET['mas${id}']=this.open"><summary>Más opciones</summary><div class="pt-2">${mas}</div></details>` : ''}
       </div></div>
     </div>
@@ -1232,7 +1264,7 @@ async function listarDocs(id) {
     const au = AUDIO.test(d.nombre);
     return `<div class="border-bottom py-2"><div class="d-flex justify-content-between align-items-center">
       <span><i class="fas ${au ? 'fa-microphone' : 'fa-file'} me-1"></i>${abrir ? `<a href="#" onclick="abrirDoc(${d.id});return false">${esc(d.nombre)}</a>` : esc(d.nombre)}</span>
-      <span>${abrir && au ? `<button class="btn btn-sm btn-outline-primary py-0 me-2" onclick="escucharDoc(${d.id})"><i class="fas fa-play me-1"></i>Escuchar</button>` : ''}${fmt(d.created_at)}${can('docs.borrar') ? ` <a href="#" class="text-danger ms-2" onclick="borrarDoc(${d.id},'${esc(d.path)}',${id});return false"><i class="fas fa-trash"></i></a>` : ''}</span></div>
+      <span>${abrir && au ? `<button class="btn btn-sm btn-outline-primary py-0 me-2" onclick="escucharDoc(${d.id})"><i class="fas fa-play me-1"></i>Escuchar</button>` : ''}${fmt(d.created_at)}${can('docs.borrar') ? ` <a href="#" class="text-danger ms-2" onclick="borrarDoc(${d.id},${id});return false"><i class="fas fa-trash"></i></a>` : ''}</span></div>
       <div id="au-${d.id}"></div></div>`;
   }).join('');
 }
@@ -1251,13 +1283,20 @@ async function escucharDoc(did) {
   const u = await urlDoc(DOCS[did]);
   if (u) document.getElementById('au-' + did).innerHTML = `<audio controls autoplay class="w-100 mt-1" src="${u}"></audio>`;
 }
-async function borrarDoc(did, path, cid) {
-  if (!confirm('¿Eliminar este documento?')) return;
-  // Si otra venta (de una dual dividida) usa el mismo archivo, solo se quita de esta venta
-  const { count } = await db.from('documentos').select('id', { count: 'exact', head: true }).eq('path', path).neq('id', did);
-  if (!count) await db.storage.from('documentos').remove([path]);
-  const { error } = await db.from('documentos').delete().eq('id', did);
-  if (error) return alert(error.message);
+// Quita archivos del almacén y avisa si alguno no se pudo borrar
+async function borrarArchivos(rutas) {
+  if (!rutas.length) return;
+  const { data, error } = await db.storage.from('documentos').remove(rutas);
+  if (error || (data || []).length < rutas.length) alert('Atención: se quitó del CRM, pero algún archivo no se pudo borrar del almacén de Supabase' + (error ? ' (' + error.message + ')' : '') + '. Avise a quien administra el CRM.');
+}
+async function borrarDoc(did, cid) {
+  const d = DOCS[did]; if (!d || !confirm('¿Eliminar este documento?')) return;
+  // Si otra venta (de una dual dividida) usa el mismo archivo, solo se quita de esta venta. Sin poder comprobarlo, no se borra nada
+  const { count, error: ec } = await db.from('documentos').select('id', { count: 'exact', head: true }).eq('path', d.path).neq('id', did);
+  if (ec || count == null) return alert('No se pudo comprobar si otra venta usa este archivo, así que no se borró. Inténtelo de nuevo.');
+  const { data, error } = await db.from('documentos').delete().eq('id', did).select('id');
+  if (error || !(data || []).length) return alert('No se pudo eliminar el documento' + (error ? ': ' + error.message : '.'));
+  if (!count) await borrarArchivos([d.path]);
   listarDocs(cid);
 }
 const SUBIR_MAX = 50 * 1024 * 1024; // 50 MB por archivo (límite del plan gratuito de Supabase)
@@ -1344,7 +1383,7 @@ async function guardarDir(id) {
     const fbx = document.getElementById('fb-' + id), fb = fbx ? fbx.value || null : null;
     if (fb) await db.from('contratos').update({ fecha_baja: fb }).eq('id', id);
     aviso(r && r.dividida ? 'Venta dividida: ' + c.referencia + ' y ' + r.nueva + '.' : 'Venta dual formalizada.');
-    await cargar(); detalle(id);
+    await cargar(); reabrir(id);
     return;
   }
   // Dual formalizada: baja de luz y de gas. Si solo se da de baja una (o en fechas distintas) la venta se divide
@@ -1364,20 +1403,25 @@ async function guardarDir(id) {
     if (error) { alert('No se pudo guardar: ' + error.message); return; }
     await db.from('contrato_comentarios').insert({ contrato_id: id, texto: 'Motivo de la baja' + (r && r.dividida ? (r.queda === 'LUZ' ? ' de la luz' : ' del gas') : '') + ': ' + mot });
     aviso(r && r.dividida ? 'Venta dividida: ' + c.referencia + ' (baja) y ' + r.nueva + '.' : 'Venta dual dada de baja.');
-    await cargar(); detalle(id); avisoClaseBaja(id, est);
+    await cargar(); reabrir(id); avisoClaseBaja(id, est);
     return;
   }
-  const nuevo = document.getElementById('est-' + id).value;
+  // Solo se guarda lo que se cambió en pantalla: así no se pisa lo que haya puesto otra persona o la sincronización mientras tanto
+  const se = document.getElementById('est-' + id), nuevo = se.value, cambios = {};
+  if (nuevo !== se.dataset.o) cambios.estado = nuevo;
+  [['fa-', 'fecha_activacion'], ['fb-', 'fecha_baja']].forEach(([p, k]) => { const el = document.getElementById(p + id); if (el && el.value !== el.dataset.o) cambios[k] = el.value || null; });
+  if (!Object.keys(cambios).length) { aviso('No hay cambios que guardar.', 'info'); return; }
+  if (cambios.estado && c.estado !== se.dataset.o && c.estado !== nuevo && !confirm('Mientras tenía la venta abierta, su estado cambió a ' + (EST[c.estado] ? EST[c.estado][1] : c.estado) + '.\n\n¿Quiere ponerla de todas formas en ' + EST[nuevo][1] + '?')) { se.value = se.dataset.o = c.estado; return; }
   let motivo = null;
-  if (nuevo !== c.estado && MOTIVO.includes(nuevo)) {
+  if (cambios.estado && nuevo !== c.estado && MOTIVO.includes(nuevo)) {
     motivo = (prompt('Escribe el motivo del cambio a ' + (EST[nuevo] ? EST[nuevo][1] : nuevo) + ' (obligatorio):') || '').trim();
     if (!motivo) { alert('Debes escribir el motivo para guardar este cambio.'); return; }
   }
   const { error } = await db.from('contratos')
-    .update({ estado: nuevo, fecha_activacion: (document.getElementById('fa-' + id) || {}).value || null, fecha_baja: (document.getElementById('fb-' + id) || {}).value || null }).eq('id', id);
+    .update(cambios).eq('id', id);
   if (error) { alert('No permitido: ' + error.message); return; }
   if (motivo) await db.from('contrato_comentarios').insert({ contrato_id: id, texto: 'Motivo del cambio a ' + nuevo + ': ' + motivo });
-  await cargar(); detalle(id);
+  await cargar(); reabrir(id);
   avisoClaseBaja(id, nuevo);
 }
 // El CRM decide si una baja resta comisión (Baja) o no (Baja no descomisionable); se le explica al director
@@ -1408,7 +1452,7 @@ async function cancelarVenta(id) {
   const { error } = await db.rpc('cancelar_contrato', { p_contrato: id, p_motivo: motivo });
   if (error) { alert('No se pudo cancelar: ' + error.message); return; }
   aviso('Venta ' + c.referencia + ' cancelada.');
-  await cargar(); detalle(id);
+  await cargar(); reabrir(id);
 }
 /* Documento y CUPS: misma comprobación que hace Supabase al guardar */
 const LETRAS_DNI = 'TRWAGMYFPDXBNJZSQVHLCKE';
@@ -1504,11 +1548,11 @@ async function cambiarFechaVenta(id) {
   const { error } = await db.rpc('cambiar_fecha_venta', { p_id: id, p_fecha: nueva.toISOString() });
   if (error) { alert('No se pudo cambiar: ' + error.message); return; }
   aviso('Fecha de venta de ' + c.referencia + ' actualizada.');
-  await cargar(); detalle(id);
+  await cargar(); reabrir(id);
 }
 function alBaja(id) {
-  const se = document.getElementById('est-' + id), hay = ['fbl-', 'fbg-'].some(p => (document.getElementById(p + id) || {}).value);
-  if (hay && se && !['BAJA', 'BAJA NO DESCOMISIONABLE'].includes(se.value)) {
+  const se = document.getElementById('est-' + id), hay = ['fbl-', 'fbg-', 'fb-'].some(p => (document.getElementById(p + id) || {}).value);
+  if (hay && se && !['BAJA', 'BAJA NO DESCOMISIONABLE', 'CANCELADO', 'KO VALOR CREDITICIO'].includes(se.value)) {
     se.value = 'BAJA';
     aviso('Con una fecha de baja, la venta pasará a Bajas al guardar. Si es no descomisionable, cámbielo en "Estado de venta".', 'info');
   }
@@ -1567,7 +1611,7 @@ async function reasignar(id) {
   const { error } = await db.rpc('reasignar_contrato', { p_contrato: id, p_nuevo: nuevo });
   if (error) { alert('No se pudo reasignar: ' + error.message); return; }
   aviso('Venta ' + c.referencia + ' asignada a ' + nombre + '.');
-  await cargar(); detalle(id);
+  await cargar(); reabrir(id);
 }
 function swTexto(el) {
   const t = el.parentElement && el.parentElement.querySelector('.sw-txt'); if (!t) return;
@@ -1649,6 +1693,7 @@ function limpiarForm() {
   ['cp-msg', 'iban-msg', 'dni-msg', 'cups-luz-msg', 'cups-gas-msg'].forEach(i => { const x = document.getElementById(i); if (x) { x.textContent = ''; x.className = 'form-text'; } });
   ['n-iban', 'n-dni', 'n-cups-luz', 'n-cups-gas'].forEach(i => { const x = document.getElementById(i); if (x) { x.classList.remove('is-valid', 'is-invalid'); x.setCustomValidity(''); } });
   const td = document.getElementById('n-tipodoc'); if (td) { document.getElementById('lbl-doc').textContent = 'Número de ' + NOM_DOC[td.value] + ' *'; }
+  AUTO_C.forEach(i => { delete document.getElementById(i).dataset.auto; });
   document.getElementById('pob-list').innerHTML = '';
   const tl = document.getElementById('tel-lineas'); if (tl) tl.innerHTML = '';
   const tm = document.getElementById('tel-msg'); if (tm) tm.textContent = '';
@@ -1728,21 +1773,25 @@ function llenarVendedor() {
 }
 /* Al escribir un DNI ya registrado: se rellenan los datos del cliente (solo de ventas que esta persona puede ver) */
 let dniPedido = 0;
+const AUTO_C = ['n-cliente', 'n-tel', 'n-tel-fijo', 'n-email', 'n-iban'];
 async function autorrellenar() {
   if (EDIT) return;
   const dni = document.getElementById('n-dni').value.trim(), msg = document.getElementById('dni-msg');
   msg.textContent = ''; msg.className = 'form-text';
+  // Lo que se rellenó solo con otro documento se quita; lo que escribió la persona no se toca
+  AUTO_C.forEach(i => { const el = document.getElementById(i); if (el.dataset.auto && el.value === el.dataset.auto) { el.value = ''; if (i === 'n-iban') revisarIban(el); } delete el.dataset.auto; });
   if (dni.length < 5 || !docValido(document.getElementById('n-tipodoc').value, dni)) return;
   const n = ++dniPedido;
   const { data } = await db.from('contratos').select('referencia,cliente,telefono,telefono_fijo,email,iban,factura_papel,tipo_documento')
     .eq('dni', dni).order('created_at', { ascending: false }).limit(1);
   if (n !== dniPedido || !data || !data.length) return;
-  const c = data[0], pon = (i, v) => { if (v) document.getElementById(i).value = v; };
+  const c = data[0]; let respeta = false;
+  const pon = (i, v) => { const el = document.getElementById(i); if (!v || el.value === v) return; if (el.value.trim()) { respeta = true; return; } el.value = v; el.dataset.auto = v; };
   pon('n-cliente', c.cliente); pon('n-tel', c.telefono); pon('n-tel-fijo', c.telefono_fijo); pon('n-email', c.email); pon('n-iban', c.iban);
-  if (c.tipo_documento) { pon('n-tipodoc', c.tipo_documento); revisarDoc(true); }
+  if (c.tipo_documento) { document.getElementById('n-tipodoc').value = c.tipo_documento; revisarDoc(true); }
   const pp = document.getElementById('n-papel'); pp.checked = !!c.factura_papel; swTexto(pp); papelCambio();
   if (c.iban) revisarIban(document.getElementById('n-iban'));
-  msg.className = 'form-text text-success'; msg.textContent = '✓ Cliente ya registrado: datos rellenados desde ' + c.referencia + '. Revíselos.';
+  msg.className = 'form-text text-success'; msg.textContent = '✓ Cliente ya registrado: datos rellenados desde ' + c.referencia + '. Revíselos.' + (respeta ? ' No se cambió lo que usted ya había escrito.' : '');
 }
 /* Aviso al escribir un CUPS que ya está en otra venta activa */
 // A quien carga la venta solo se le dice que no se puede tramitar; el detalle (venta y estado) lo ve solo el director
@@ -1959,15 +2008,19 @@ async function eliminarUsuario(id) {
 async function eliminarContrato(id) {
   const c = cBy(id);
   if (!confirm('¿Eliminar definitivamente el contrato ' + c.referencia + ' de ' + c.cliente + '?\n\nSe borran también sus documentos y comentarios. No se puede deshacer.')) return;
-  const { data: docs } = await db.from('documentos').select('path').eq('contrato_id', id);
-  if (docs && docs.length) {
-    const rutas = docs.map(d => d.path);
-    const { data: otros } = await db.from('documentos').select('path').in('path', rutas).neq('contrato_id', id);
-    const usadas = new Set((otros || []).map(d => d.path)), borrar = rutas.filter(r => !usadas.has(r));
-    if (borrar.length) await db.storage.from('documentos').remove(borrar);
+  // Primero se comprueba todo, después se borra la venta y solo al final sus archivos: si algo falla, no se pierde ningún documento
+  const falla = e => alert('No se pudo eliminar: ' + ((e && e.message) || 'sin permiso para borrar esta venta') + '.\n\nNo se ha borrado nada.');
+  const { data: docs, error: e1 } = await db.from('documentos').select('path').eq('contrato_id', id);
+  if (e1) return falla(e1);
+  let borrar = [...new Set((docs || []).map(d => d.path))];
+  if (borrar.length) {
+    const { data: otros, error: e2 } = await db.from('documentos').select('path').in('path', borrar).neq('contrato_id', id);
+    if (e2) return falla(e2);
+    const usadas = new Set((otros || []).map(d => d.path)); borrar = borrar.filter(r => !usadas.has(r));
   }
-  const { error } = await db.from('contratos').delete().eq('id', id);
-  if (error) return alert('No se pudo eliminar: ' + error.message);
+  const { data: hecho, error } = await db.from('contratos').delete().eq('id', id).select('id');
+  if (error || !(hecho || []).length) return falla(error);
+  await borrarArchivos(borrar);
   await cargar();
 }
 async function cerrarMes() {
@@ -1997,7 +2050,12 @@ function opcionesPasarA(c) {
     + `<option value="NINGUNO">Dejar como está (${esc(nom(c.estado))})</option>`
     + PASAR_A.filter(k => k !== c.estado).map(k => `<option value="${k}">${esc(nom(k))}</option>`).join('');
 }
+const ENVIANDO = new Set();
 async function enviarMsg(id) {
+  if (ENVIANDO.has(id)) return;   // ya se está enviando (doble Enter)
+  ENVIANDO.add(id); try { await enviarMsg1(id); } finally { ENVIANDO.delete(id); }
+}
+async function enviarMsg1(id) {
   const i = document.getElementById('msg-' + id), t = i.value.trim(); if (!t) return;
   const inc = document.getElementById('inc-' + id), fila = { contrato_id: id, texto: t };
   if (inc) {
@@ -2016,7 +2074,7 @@ async function enviarMsg(id) {
   if (n && k && n.estado !== k.estado) {
     k.estado = n.estado;
     const eb = document.getElementById('eb-' + id); if (eb) eb.innerHTML = badge(k.estado);
-    const se = document.getElementById('est-' + id); if (se) se.value = k.estado;
+    const se = document.getElementById('est-' + id); if (se) se.value = se.dataset.o = k.estado;
     dash();
   }
 }
@@ -2112,7 +2170,7 @@ async function exportarCSV() {
   const nomP = id => { const u = perfDe(id); return u ? (u.nombre || u.email) : ''; };
   const vend = c => (c.owner && (c.owner.nombre || c.owner.email)) || nomP(c.owner_id);
   const sup = c => { const u = perfDe(c.owner_id); return u && u.manager_id ? nomP(u.manager_id) : ''; };
-  const fecha = v => v ? (String(v).length === 10 ? fmtD(v) : new Date(v).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' })) : '';
+  const fecha = celdaFecha;
   const cols = [
     ['Referencia', c => c.referencia, 12], ['Fecha venta', c => fecha(c.created_at), 17], ['Comercial', vend, 22], ['Supervisor', sup, 22],
     ['Compañía', c => c.compania, 16], ['Producto', c => prodTxt(c), 10], ['Estado', c => (EST[c.estado] ? EST[c.estado][1] : c.estado), 22],
@@ -2125,7 +2183,7 @@ async function exportarCSV() {
     ['Donación (€)', c => (c.monto_donacion != null ? Number(c.monto_donacion) : ''), 12],
     ['Fecha activación', c => fecha(c.fecha_activacion), 14], ['Fecha baja', c => fecha(c.fecha_baja), 14], ['Pasada a Formalizada', c => fecha(c.formalizada_en), 16], ['Liquidada (mes)', c => c.liquidada_mes ? nomMesAno(c.liquidada_mes) : '', 16], ['Baja recibida', c => fecha(c.baja_en), 14], ['Última actualización', c => fecha(c.updated_at), 17]];
   const filas = [{ celdas: cols.map(([t]) => ({ v: t, s: 4 })), h: 20 },
-    ...ultima.map(c => ({ celdas: cols.map(([, f]) => { const v = f(c); return { v: v == null ? '' : v, s: 5 }; }) }))];
+    ...ultima.map(c => ({ celdas: cols.map(([, f]) => { const v = f(c); return v && typeof v === 'object' ? v : { v: v == null ? '' : v, s: 5 }; }) }))];
   const bytes = crearLibro([{ nombre: 'Contratos', anchos: cols.map(x => x[2]), filas, congelar: true, filtro: true }], '€');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
@@ -2283,7 +2341,7 @@ function verGrafico(k) {
 
 /* ===== Notificaciones ===== */
 let notifTimer = null;
-function iniNotifs() { contarNotifs(); if (notifTimer) clearInterval(notifTimer); notifTimer = setInterval(contarNotifs, 30000); }
+function iniNotifs() { contarNotifs(); if (notifTimer) clearInterval(notifTimer); notifTimer = setInterval(() => { if (!document.hidden) contarNotifs(); }, 30000); }
 async function contarNotifs() {
   if (!perfil) return;
   const { count, error } = await db.from('notificaciones').select('id', { count: 'exact', head: true }).eq('usuario_id', perfil.id).eq('leida', false);
@@ -2337,8 +2395,9 @@ async function listarEstados(id) {
 async function listarHist(id) {
   const el = document.getElementById('hist-' + id); if (!el) return;
   const [h, a] = await Promise.all([
-    db.from('contrato_historial').select('*').eq('contrato_id', id).order('fecha', { ascending: false }).limit(15),
-    db.from('doc_accesos').select('*').eq('contrato_id', id).order('created_at', { ascending: false }).limit(15)]);
+    db.from('contrato_historial').select('*').eq('contrato_id', id).order('fecha', { ascending: false }).limit(300),
+    db.from('doc_accesos').select('*').eq('contrato_id', id).order('created_at', { ascending: false }).limit(300)]);
+  if (h.error && a.error) { el.textContent = 'No se pudo cargar el historial: ' + h.error.message; return; }
   const ids = [...new Set((h.data || []).map(x => x.usuario_id).filter(Boolean))], nombres = {};
   if (ids.length) { const { data: ps } = await db.from('profiles').select('id,nombre,email').in('id', ids); (ps || []).forEach(p => { nombres[p.id] = p.nombre || p.email; }); }
   const filaH = x => `<div>${fmt(x.fecha)} · <b>${esc(nombres[x.usuario_id] || 'Sistema')}</b> cambió ${esc(x.campo)}: ${esc(x.anterior || '—')} → ${esc(x.nuevo || '—')}</div>`;
@@ -2346,7 +2405,10 @@ async function listarHist(id) {
   // Primera línea de la historia: cuándo (fecha y hora) y quién cargó la venta
   const c = cBy(id), quien = c && (((PERF.find(p => p.id === c.cargada_por) || {}).nombre) || (c.owner && (c.owner.nombre || c.owner.email)));
   const filaC = c ? `<div>${fmt(c.cargada_en || c.created_at)} · <b>${esc(quien || '—')}</b> cargó la venta</div>` : '';
-  el.innerHTML = ((h.data || []).map(filaH).join('') + filaC + (a.data || []).map(filaA).join('')) || 'Sin movimientos.';
+  // Se ven los 15 últimos y el resto se despliega
+  const lista = (d, fila, que) => { const x = (d || []).map(fila), mas = x.slice(15);
+    return x.slice(0, 15).join('') + (mas.length ? `<details class="my-1"><summary class="text-primary" style="cursor:pointer">Ver ${mas.length} ${que} más antiguos</summary>${mas.join('')}</details>` : ''); };
+  el.innerHTML = (lista(h.data, filaH, 'cambios') + filaC + lista(a.data, filaA, 'accesos')) || 'Sin movimientos.';
 }
 
 /* ===== Liquidaciones ===== */
@@ -2374,13 +2436,21 @@ function calcLiq(lista, cfg, comp, mes) {
   const fila = c => { const u = q(c), a = tel ? telAdic(c) : { il: 0, g60: 0 }; return { ref: c.referencia, cliente: c.cliente, dni: c.dni || '', cupsLuz: c.cups_luz || '', cupsGas: c.cups_gas || '', vendedor: vend(c), luz: u.luz ? 1 : 0, gas: u.gas ? 1 : 0, sve: u.sve ? 1 : 0, svg: u.svg ? 1 : 0, socio: u.socio ? 1 : 0,
     pack: tel ? telPackNom(c.tel_pack) : '', fijo: tel ? (c.tel_fijo_portar ? c.tel_fijo : c.tel_operador === 'ORANGE' ? '2ª residencia' : 'Alta nueva') : '', adic: a.g60, adicIl: a.il }; };
   const avisos = [];
-  const formal = del.filter(c => c.estado === 'FORMALIZADO' && enMes(c.fecha_activacion)).map(c => ({ ...fila(c), importe: r2(comi(c)) }));
+  // La venta cuenta en el mes en que se actualizó a Formalizada (mesPago), igual que en Comisiones. Si ya se liquidó y después
+  // llegó la baja, sigue contando en su mes: la baja se resta aparte, en el mes en que llega
+  const pagada = c => c.estado === 'FORMALIZADO' || (['BAJA', 'BAJA NO DESCOMISIONABLE'].includes(c.estado) && !!c.liquidada_mes);
+  const suMes = del.filter(c => pagada(c) && !!c.fecha_activacion && mesPago(c) === mes);
+  const formal = suMes.map(c => ({ ...fila(c), importe: r2(comi(c)), luegoBaja: c.estado !== 'FORMALIZADO' }));
+  const tarde = suMes.filter(c => c.fecha_activacion.slice(0, 7) < mes);
+  if (tarde.length) avisos.push(tarde.length + ' venta(s) activadas en un mes anterior se cuentan en este porque se pasaron a Formalizado este mes: ' + tarde.map(c => c.referencia).join(', '));
   const sinAct = del.filter(c => c.estado === 'FORMALIZADO' && !c.fecha_activacion);
   if (sinAct.length) avisos.push(sinAct.length + ' contrato(s) FORMALIZADO sin fecha de activación no se cuentan: ' + sinAct.map(c => c.referencia).join(', '));
+  const sinLiq = del.filter(c => c.estado === 'BAJA' && !c.liquidada_mes && enMes(c.baja_en || c.fecha_baja));
+  if (sinLiq.length) avisos.push(sinLiq.length + ' contrato(s) en BAJA que no constan como liquidados no se descuentan: ' + sinLiq.map(c => c.referencia).join(', '));
   const sinBaja = del.filter(c => c.estado === 'BAJA' && !c.baja_en && !c.fecha_baja);
   if (sinBaja.length) avisos.push(sinBaja.length + ' contrato(s) en BAJA sin fecha de baja no se cuentan: ' + sinBaja.map(c => c.referencia).join(', '));
   // La baja cuenta en el mes en que llegó al CRM (baja_en), no en el de la venta ni en el de la fecha escrita
-  const bajas = del.filter(c => c.estado === 'BAJA' && enMes(c.baja_en || c.fecha_baja)).map(c => {
+  const bajas = del.filter(c => c.estado === 'BAJA' && !!c.liquidada_mes && enMes(c.baja_en || c.fecha_baja)).map(c => {
     let pct = null, desc = 0, nota = '', d = null;
     if (esOng(comp)) { pct = 100; desc = comi(c); }
     else if (cfg.usarTramos) {
@@ -2469,7 +2539,8 @@ async function calcularLiq() {
   const cfg = leerCfg(), comp = document.getElementById('liq-comp').value, mes = document.getElementById('liq-mes').value;
   if (!mes) { alert('Elige el mes a liquidar.'); return; }
   LIQ.cfg = cfg; LIQ.compania = comp; LIQ.mes = mes;
-  if (!TODO_HIST && mes < desdeCarga().slice(0, 7)) { aviso('Cargando las ventas antiguas para liquidar ese mes...'); TODO_HIST = true; await cargar(); }
+  if (!TODO_HIST && mes < desdeCarga().slice(0, 7)) { aviso('Cargando las ventas antiguas para liquidar ese mes...'); TODO_HIST = true;
+    if (!await cargar()) { TODO_HIST = false; alert('No se pudieron cargar todas las ventas antiguas, así que no se calculó la liquidación (saldría incompleta). Inténtelo de nuevo.'); return; } }
   await db.from('liquidacion_config').upsert({ compania: comp, config: cfg, updated_by: perfil.id, updated_at: new Date().toISOString() });
   LIQ.res = calcLiq(contratos, cfg, comp, mes);
   pintarRes(LIQ.res, true);
@@ -2478,7 +2549,7 @@ function pintarRes(r, guardable) {
   const m = r.resumen, mon = r.cfg.moneda || '', fm = n => esc(fmMon(n, mon));
   const nombreEst = k => (EST[k] ? EST[k][1] : k);
   const telR = !!m.tel;
-  const tF = r.formal.length ? `<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Ref.</th><th>Cliente</th><th>Vendedor</th>${telR ? '<th>Pack</th><th>Adic.</th><th>Adic. ilim.</th>' : '<th>Luz</th><th>Gas</th><th>SVE</th><th>SVG</th>'}<th class="text-end">Importe</th></tr></thead><tbody>${r.formal.map(x => `<tr><td>${esc(x.ref)}</td><td>${esc(x.cliente)}</td><td>${esc(x.vendedor)}</td>${telR ? `<td>${esc(x.pack)}</td><td>${x.adic || ''}</td><td>${x.adicIl || ''}</td>` : `<td>${x.luz || ''}</td><td>${x.gas || ''}</td><td>${x.sve || ''}</td><td>${x.svg || ''}</td>`}<td class="text-end">${fm(x.importe)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="text-muted small mb-3">No hay ventas formalizadas en este mes.</div>';
+  const tF = r.formal.length ? `<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Ref.</th><th>Cliente</th><th>Vendedor</th>${telR ? '<th>Pack</th><th>Adic.</th><th>Adic. ilim.</th>' : '<th>Luz</th><th>Gas</th><th>SVE</th><th>SVG</th>'}<th class="text-end">Importe</th></tr></thead><tbody>${r.formal.map(x => `<tr><td>${esc(x.ref)}${x.luegoBaja ? ' <span class="badge text-bg-secondary" title="Se liquidó en su mes y después llegó la baja">baja posterior</span>' : ''}</td><td>${esc(x.cliente)}</td><td>${esc(x.vendedor)}</td>${telR ? `<td>${esc(x.pack)}</td><td>${x.adic || ''}</td><td>${x.adicIl || ''}</td>` : `<td>${x.luz || ''}</td><td>${x.gas || ''}</td><td>${x.sve || ''}</td><td>${x.svg || ''}</td>`}<td class="text-end">${fm(x.importe)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="text-muted small mb-3">No hay ventas formalizadas en este mes.</div>';
   const tB = r.bajas.length ? `<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Ref.</th><th>Cliente</th><th>Activación</th><th>Baja</th><th>Días activo</th><th>% descuento</th><th class="text-end">Cobrado</th><th class="text-end">Se descuenta</th><th>Nota</th></tr></thead><tbody>${r.bajas.map(x => `<tr><td>${esc(x.ref)}</td><td>${esc(x.cliente)}</td><td>${fmtD(x.activacion)}</td><td>${fmtD(x.baja)}</td><td>${x.dias === null ? '—' : x.dias}</td><td>${x.pct === null ? '—' : x.pct + '%'}</td><td class="text-end">${fm(x.comision)}</td><td class="text-end">${fm(x.descuento)}</td><td class="small text-muted">${esc(x.nota)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="text-muted small mb-3">No hay bajas con fecha de baja en este mes.</div>';
   const nfE = Object.entries(m.porEstado || {});
   document.getElementById('liq-res').innerHTML = `
@@ -2548,6 +2619,13 @@ async function todas(construir) {
 }
 
 /* ===== Libro de Excel con varias hojas ===== */
+// Celda de fecha de verdad (Excel la ordena y la filtra por año y mes). Estilos: 13 = fecha, 14 = fecha y hora
+function celdaFecha(v) {
+  if (!v) return { v: '', s: 5 };
+  const solo = String(v).length === 10, d = new Date(solo ? v + 'T00:00:00' : v); if (isNaN(d)) return { v: String(v), s: 5 };
+  const n = (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), solo ? 0 : d.getHours(), solo ? 0 : d.getMinutes()) - Date.UTC(1899, 11, 30)) / 864e5;
+  return { v: n, s: solo ? 13 : 14 };
+}
 function crearLibro(hojas, moneda) {
   const col = n => { let s = ''; n++; while (n) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
   const nombres = [], filtros = [], hojaXml = hojas.map((h, k) => {
@@ -2604,12 +2682,12 @@ function ESTILOS_XLSX(mon) {
   const borde = '<border><left style="thin"><color rgb="FFD5DDE8"/></left><right style="thin"><color rgb="FFD5DDE8"/></right><top style="thin"><color rgb="FFD5DDE8"/></top><bottom style="thin"><color rgb="FFD5DDE8"/></bottom><diagonal/></border>';
   // estilos: 1 título, 2 subtítulo, 3 sección, 4 cabecera, 5 texto, 6 texto centrado, 7 dinero, 8 subtotal etiqueta, 9 subtotal dinero, 10 total etiqueta, 11 total dinero, 12 nota
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-<numFmts count="1"><numFmt numFmtId="164" formatCode="${fmt}"/></numFmts>
+<numFmts count="3"><numFmt numFmtId="164" formatCode="${fmt}"/><numFmt numFmtId="165" formatCode="dd/mm/yyyy"/><numFmt numFmtId="166" formatCode="dd/mm/yyyy\\ hh:mm"/></numFmts>
 <fonts count="7"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="15"/><color rgb="FF0D3B8C"/><name val="Calibri"/></font><font><sz val="10"/><color rgb="FF64748B"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FF0D3B8C"/><name val="Calibri"/></font><font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="12"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>
 <fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF0D3B8C"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE8F1FB"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF071A3D"/><bgColor indexed="64"/></patternFill></fill></fills>
 <borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>${borde}</borders>
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="13"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<cellXfs count="15"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
 <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>
 <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>
 <xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>
@@ -2621,7 +2699,8 @@ function ESTILOS_XLSX(mon) {
 <xf numFmtId="164" fontId="5" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>
 <xf numFmtId="0" fontId="6" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
 <xf numFmtId="164" fontId="6" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
-<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment wrapText="1" vertical="top"/></xf></cellXfs>
+<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment wrapText="1" vertical="top"/></xf>
+<xf numFmtId="165" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf><xf numFmtId="166" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf></cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
 }
 function reglasTexto(r) {
@@ -2691,7 +2770,7 @@ function exportarLiq() {
 /* ===== Comisiones ===== */
 const PRODS = c => esOng(c) ? [['socio', 'Socio (por contrato)']] : esTelco(c) ? [...TEL_PACKS.map(([k, n]) => [k, n]), ...TEL_EXTRAS] : [['luz', 'Producto luz'], ['gas', 'Producto gas'], ['sve', 'Mantenimiento SVE'], ['svg', 'Mantenimiento SVG']];
 const COLS = [['comercial', 'Comercial (venta propia)'], ['supervisor', 'Supervisor (venta propia)'], ['adicional', 'Adicional del supervisor (por venta de su comercial)']];
-let COM = { compania: null }, COMS = {};
+let COM = { compania: null }, COMS = {}, COMS_N = 0;
 /* Moneda de las comisiones (una para todas las campañas, así nunca se suman monedas distintas) */
 const MONEDAS = { COP: { n: 'Pesos colombianos (COP)', d: 0, pre: '$ ', suf: '' }, EUR: { n: 'Euros (EUR)', d: 2, pre: '', suf: ' €' }, USD: { n: 'Dólares (USD)', d: 2, pre: 'US$ ', suf: '' } };
 let MONEDA_COM = 'EUR';
@@ -2730,13 +2809,14 @@ function comisionHtml(id) {
 }
 async function pintarMiComision() {
   const box = document.getElementById('com-box'); if (!box) return;
-  COMS = {};
-  const vp = can('com.ver_propias'), ve = can('com.ver_equipo');
-  if (!perfil || perfil.rol === 'colaborador' || SOY_EXT || !(vp || ve || can('com.configurar'))) { box.innerHTML = ''; return; }
+  const nc = ++COMS_N, vp = can('com.ver_propias'), ve = can('com.ver_equipo');
+  if (!perfil || perfil.rol === 'colaborador' || SOY_EXT || !(vp || ve || can('com.configurar'))) { COMS = {}; box.innerHTML = ''; return; }
   const mes = new Date().toLocaleDateString('sv-SE').slice(0, 7);
   const { data, error } = await db.rpc('comisiones_mes', { p_mes: mes });
+  if (nc !== COMS_N) return;
   if (error) { box.innerHTML = `<div class="text-danger small">No se pudieron cargar las comisiones: ${esc(error.message)}</div>`; return; }
-  (data || []).forEach(l => { (COMS[l.contrato_id] = COMS[l.contrato_id] || []).push(l); });
+  COMS = {}; (data || []).forEach(l => { (COMS[l.contrato_id] = COMS[l.contrato_id] || []).push(l); });
+  document.querySelectorAll('[data-comv]').forEach(el => { el.innerHTML = comisionHtml(el.dataset.comv); });   // fichas abiertas
   if (perfil.rol === 'director') { box.innerHTML = ''; return; }
   const m = agruparComisiones(data), yo = m[perfil.id] || { conf: 0, baja: 0, pot: 0, neto: 0 }, fm = n => esc(fmCom(n));
   const tt = { confirmada: 'Confirmada', atrasada: 'Pendiente de mes anterior', potencial: 'Potencial', baja: 'Baja' };
@@ -2778,7 +2858,7 @@ async function cambiarLiquidada(id) {
   const { error } = await db.rpc('marcar_liquidada', { p_ids: [id], p_mes: chk.checked ? mes : '' });
   if (error) { alert('No se pudo guardar: ' + error.message); chk.checked = !chk.checked; return; }
   aviso(chk.checked ? 'Venta marcada como liquidada en ' + nomMesAno(mes) + '.' : 'Liquidación quitada: la venta vuelve a quedar pendiente de pago.');
-  await cargar(); detalle(id); pintarMiComision();
+  await cargar(); reabrir(id); pintarMiComision();
 }
 // Revisión para que no se escape nada: casos que el director debe mirar
 function avisosLiq(lista) {
@@ -2852,10 +2932,10 @@ async function liquidarExterno(sup) {
 function excelExterno(sup) {
   const mes = document.getElementById('com-mes').value, u = perfDe(sup) || {}, nom = u.nombre || u.email || '';
   const x = gruposExterno(contratos, mes).find(g => g.sup === sup) || { pend: [], liq: [], baja: [], bnd: [] };
-  const vend = c => { const p = perfDe(c.owner_id); return p ? (p.nombre || p.email) : ''; }, fd = v => v ? fmtD(v) : '';
+  const vend = c => { const p = perfDe(c.owner_id); return p ? (p.nombre || p.email) : ''; }, fd = v => celdaFecha(v && String(v).slice(0, 10));
   const cols = [['Lista', 30], ['Referencia', 12], ['Vendedor', 22], ['Cliente', 28], ['DNI', 13], ['Compañía', 16], ['Producto', 10], ['Fecha activación', 14], ['Pasada a Formalizada', 16], ['Fecha baja', 12], ['Baja recibida', 13], ['Liquidada (mes)', 16]];
   const filas = [{ celdas: [{ v: 'Equipo externo: ' + nom + ' · ' + nomMesAno(mes), s: 4 }], h: 22 }, { celdas: cols.map(([t]) => ({ v: t, s: 4 })), h: 20 }];
-  for (const [k, t] of LISTAS_EXT) for (const c of x[k]) filas.push({ celdas: [t, c.referencia, vend(c), c.cliente, c.dni, c.compania, prodTxt(c), fd(c.fecha_activacion), fd(c.formalizada_en), fd(c.fecha_baja), fd(c.baja_en), c.liquidada_mes ? nomMesAno(c.liquidada_mes) : ''].map(v => ({ v: v == null ? '' : v, s: 5 })) });
+  for (const [k, t] of LISTAS_EXT) for (const c of x[k]) filas.push({ celdas: [t, c.referencia, vend(c), c.cliente, c.dni, c.compania, prodTxt(c), fd(c.fecha_activacion), fd(c.formalizada_en), fd(c.fecha_baja), fd(c.baja_en), c.liquidada_mes ? nomMesAno(c.liquidada_mes) : ''].map(v => v && typeof v === 'object' ? v : { v: v == null ? '' : v, s: 5 }) });
   const bytes = crearLibro([{ nombre: 'Externo', anchos: cols.map(c => c[1]), filas }], '€');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
@@ -2970,7 +3050,7 @@ const hayAbiertos = () => [...document.querySelectorAll('#tbody tr[id^="d-"]')].
 function iniVivo() {
   if (canal || !db.channel || !perfil) return;
   const ch = db.channel('crm-' + perfil.id + '-' + Date.now()); canal = ch;
-  ch.on('postgres_changes', { event: '*', schema: 'public', table: 'contratos' }, () => programarRefresco())
+  ch.on('postgres_changes', { event: '*', schema: 'public', table: 'contratos' }, p => programarRefresco(p))
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notificaciones', filter: 'usuario_id=eq.' + perfil.id },
       p => { contarNotifs(); if (p.new && p.new.texto) aviso(p.new.texto, 'info'); })
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'contrato_comentarios' },
@@ -2988,27 +3068,49 @@ function iniVivo() {
 // Al volver a la pestaña del CRM (o recuperar internet) se ponen al día contratos y notificaciones
 function ponerseAlDia(forzar) {
   if (!perfil || document.visibilityState === 'hidden') return;
-  if (forzar || Date.now() - ULT_CARGA > 30000) { refrescarVivo(); contarNotifs(); }
+  if (forzar || Date.now() - ULT_CARGA > 30000) { refrescarVivo(); contarNotifs(); } else refrescarCambios();
   if (!canal) iniVivo();
 }
 document.addEventListener('visibilitychange', () => ponerseAlDia(false));
 window.addEventListener('online', () => ponerseAlDia(true));
-setInterval(() => ponerseAlDia(Date.now() - ULT_CARGA > 300000), 60000);
-function programarRefresco() { clearTimeout(rtTimer); rtTimer = setTimeout(refrescarVivo, 700); }
+// Repaso completo cada 5 minutos por si se perdió algún cambio en vivo (antes se bajaban todas las ventas cada minuto)
+setInterval(() => { if (Date.now() - ULT_CARGA > 300000) ponerseAlDia(true); else if (perfil && !canal && document.visibilityState !== 'hidden') iniVivo(); }, 60000);
+/* Cambios en vivo: solo se piden las ventas que cambiaron, no todas. Con la pestaña oculta se apuntan y se piden al volver */
+const CAMBIOS = new Set(); let VIVO_TODO = false, VIVO_OCUP = 0;
+function programarRefresco(p) {
+  const id = p && ((p.new && p.new.id) || (p.old && p.old.id));
+  if (id) CAMBIOS.add(id); else VIVO_TODO = true;
+  clearTimeout(rtTimer); if (document.visibilityState !== 'hidden') rtTimer = setTimeout(refrescarCambios, 700);
+}
+async function refrescarCambios() {
+  if (!CAMBIOS.size && !VIVO_TODO) return;
+  if (CARGANDO || VIVO_OCUP) { clearTimeout(rtTimer); rtTimer = setTimeout(refrescarCambios, 700); return; }
+  if (VIVO_TODO || CAMBIOS.size > 200) return refrescarVivo();
+  const ids = [...CAMBIOS], n = CARGA_N; CAMBIOS.clear(); VIVO_OCUP++;
+  let r; try { r = await conTiempo(db.from('contratos').select(SEL_CONTRATOS).in('id', ids), 15000); } finally { VIVO_OCUP--; }
+  if (n !== CARGA_N) return;                    // mientras tanto empezó una carga completa, que ya trae estos cambios
+  if (r.error || !r.data) return refrescarVivo();
+  const quita = new Set(ids);                   // las que no vuelven se eliminaron o ya no son de esta persona
+  contratos = contratos.filter(c => !quita.has(c.id)).concat(r.data).sort((a, z) => String(z.created_at).localeCompare(String(a.created_at)) || z.id - a.id);
+  pintarVivo();
+}
 async function refrescarVivo() {
-  const n = ++CARGA_N;
-  const { data, error } = await traerContratos();
-  if (n !== CARGA_N || error || !data) return;
-  ULT_CARGA = Date.now();
-  const previo = Object.fromEntries(contratos.map(c => [c.id, c.estado]));
-  contratos = data; dash(); pintarMiComision();
+  if (CARGANDO) { programarRefresco(); return; }
+  const n = ++CARGA_N; CAMBIOS.clear(); VIVO_TODO = false; VIVO_OCUP++;
+  let r; try { r = await traerContratos(); } finally { VIVO_OCUP--; }
+  if (n !== CARGA_N || r.error || !r.data) return;
+  ULT_CARGA = Date.now(); contratos = r.data; pintarVivo();
+}
+function pintarVivo() {
+  dash(); pintarMiComision();
   const tb = document.getElementById('tbody');
   if (hayAbiertos() || (document.activeElement && tb.contains && tb.contains(document.activeElement))) {
     // hay un contrato desplegado: solo se actualizan los estados para no cerrar lo que se está viendo
     pendRender = true;
     contratos.forEach(c => {
       const eb = document.getElementById('eb-' + c.id); if (eb) eb.innerHTML = badge(c.estado);
-      const se = document.getElementById('est-' + c.id); if (se && se.value === previo[c.id] && document.activeElement !== se) se.value = c.estado;
+      const se = document.getElementById('est-' + c.id); if (se && se.value === se.dataset.o && document.activeElement !== se) se.value = se.dataset.o = c.estado;
+      [['fa-', 'fecha_activacion'], ['fb-', 'fecha_baja']].forEach(([p, k]) => { const el = document.getElementById(p + c.id); if (el && el.value === el.dataset.o && document.activeElement !== el) el.value = el.dataset.o = c[k] || ''; });
     });
   } else { pendRender = false; render(); }
 }
